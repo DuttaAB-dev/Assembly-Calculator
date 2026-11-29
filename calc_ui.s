@@ -49,18 +49,22 @@
 # Exported Global Symbols
 # ------------------------------------------------------------------------------
 .global _start
-.global WIN_W, WIN_H, fb_ptr, disp_buf, hist_buf, hex_buf, dec_buf, oct_buf, bin_buf, preview_buf, paren_depth, paren_stack_acc, paren_stack_op
+.global win_w, win_h, fb_ptr, disp_buf, hist_buf, hex_buf, dec_buf, oct_buf, bin_buf, preview_buf, paren_depth, paren_stack_acc, paren_stack_op
 .global curr_mode, curr_base, menu_open, hover_btn, active_btn, hover_menu, dirty
 .global pending_op, clr_next, acc_val, acc_int, exit_clean, exit_fail
 .extern build_live_preview, preview_buf, paren_depth
-.global history_count, history_open, history_hover, history_entries, commit_history, clear_history, render_ui
+.global history_count, history_open, history_hover, history_entries, commit_history, clear_history, render_ui, calc_current_layout
 
 # ==============================================================================
 # Window & Framebuffer Geometry Constants
 # ==============================================================================
-.equ WIN_W,   420                        # Calculator window width in pixels
-.equ WIN_H,   680                        # Calculator window height in pixels
-.equ FB_SIZE, WIN_W * WIN_H * 4          # Total framebuffer size in bytes (32bpp ARGB)
+.equ DEFAULT_WIN_W, 420                     # Default window width in pixels
+.equ DEFAULT_WIN_H, 680                     # Default window height in pixels
+.equ MIN_WIN_W,     360                     # Minimum allowable window width
+.equ MIN_WIN_H,     500                     # Minimum allowable window height
+.equ MAX_WIN_W,     3840                    # Max supported width (4K display)
+.equ MAX_WIN_H,     2160                    # Max supported height (4K display)
+.equ MAX_FB_SIZE,   MAX_WIN_W * MAX_WIN_H * 4 # Max framebuffer allocation (~33MB)
 
 # ==============================================================================
 # Linux x86_64 Syscall Numbers (Direct Kernel ABI)
@@ -73,7 +77,11 @@
 .equ SYS_MMAP,    9                      # sys_mmap(addr, len, prot, flags, fd, off)
 .equ SYS_SOCKET,  41                     # sys_socket(family, type, protocol)
 .equ SYS_CONNECT, 42                     # sys_connect(fd, uservaddr, addrlen)
+.equ SYS_SENDMSG, 46                     # sys_sendmsg(fd, msg, flags)
+.equ SYS_RECVMSG, 47                     # sys_recvmsg(fd, msg, flags)
 .equ SYS_EXIT,    60                     # sys_exit(error_code)
+.equ SYS_FTRUNCATE, 77                   # sys_ftruncate(fd, length)
+.equ SYS_MEMFD_CREATE, 319               # sys_memfd_create(name, flags)
 
 # ==============================================================================
 # GNOME Libadwaita Dark Theme Color Palette (32-bit 0x00RRGGBB format)
@@ -113,7 +121,7 @@ font_data:
 
 # 1b. CLI Information Strings
 str_version:
-    .ascii "Assembly-Calculator v1.2.0 (x86_64-linux, pure assembly, direct X11)\n"
+    .ascii "Assembly-Calculator v1.2.0 (x86_64-linux, pure assembly, direct X11 & Wayland)\n"
     .equ STR_VERSION_LEN, . - str_version
 
 str_help:
@@ -122,6 +130,7 @@ str_help:
     .ascii "Options:\n"
     .ascii "  -v, --version               Print version information and exit\n"
     .ascii "  -h, --help                  Print this help message and exit\n"
+    .ascii "  --x11                       Force X11 backend instead of Wayland\n"
     .ascii "  --dump <file.ppm> [mode] [m|h]\n"
     .ascii "                              Render headless frame dump in Netpbm PPM format\n"
     .ascii "                              mode: 0=Basic, 1=Scientific, 2=Programmer\n"
@@ -138,7 +147,25 @@ str_gtk_extents:  .asciz "_GTK_FRAME_EXTENTS"           # Client-side decoration
 str_net_type:     .asciz "_NET_WM_WINDOW_TYPE"          # EWMH window type property
 str_net_norm:     .asciz "_NET_WM_WINDOW_TYPE_NORMAL"   # EWMH normal top-level window
 str_net_move:     .asciz "_NET_WM_MOVERESIZE"           # EWMH interactive window move action
+str_wm_norm_hints:.asciz "WM_NORMAL_HINTS"              # Standard size hints property
+str_wm_size_hints:.asciz "WM_SIZE_HINTS"                # Size hints atom type
 str_app_title:    .asciz "Calculator"                   # Application name
+
+# 2b. Wayland Wire Protocol String Literals & Lookup Tables
+str_wl_disp_env:  .ascii "WAYLAND_DISPLAY="
+str_xdg_run_env:  .ascii "XDG_RUNTIME_DIR="
+str_wl_shm_name:  .asciz "calc_shm"
+str_wl_comp:      .asciz "wl_compositor"
+str_wl_shm:       .asciz "wl_shm"
+str_wl_xdg:       .asciz "xdg_wm_base"
+str_wl_seat:      .asciz "wl_seat"
+str_wl_cur_mgr:   .asciz "wp_cursor_shape_manager_v1"
+str_wl_app_id:    .asciz "assembly-calculator"
+wl_resize_edge_map:
+    .byte 5, 1, 9, 8, 10, 2, 6, 4        # X11 dir (0..7) -> xdg_toplevel::resize_edge
+.align 4
+wl_cursor_shape_map:
+    .long 1, 26, 27, 21, 20, 24, 23      # 0=default, 1=ew, 2=ns, 3=nw, 4=ne, 5=sw, 6=se
 
 # 3. UI HeaderBar Mode Titles
 str_basic_title:  .asciz "Basic Calculator"
@@ -195,44 +222,10 @@ adv_key_types:
     .byte 'i', 'a', '1', '2', '3', '+'
     .byte '!', 'T', 133, '0', '.', '='
 
-# 7. Physical Window Rounded Corners Clipping Rectangles Table (33 entries)
-# Passed to X11 Shape Extension (ShapeRectangles) to clip window to 16px radius.
-# Format per entry: x (short), y (short), width (short), height (short)
+# 7. Corner insets table (16 entries) for dynamic 16px radius window shape clipping
 .align 8
-shape_rects_table:
-    .short 11, 0, 398, 1
-    .short  9, 1, 402, 1
-    .short  7, 2, 406, 1
-    .short  6, 3, 408, 1
-    .short  5, 4, 410, 1
-    .short  4, 5, 412, 1
-    .short  3, 6, 414, 1
-    .short  3, 7, 414, 1
-    .short  2, 8, 416, 1
-    .short  2, 9, 416, 1
-    .short  1, 10, 418, 1
-    .short  1, 11, 418, 1
-    .short  1, 12, 418, 1
-    .short  1, 13, 418, 1
-    .short  1, 14, 418, 1
-    .short  0, 15, 420, 1
-    .short  0, 16, 420, 648
-    .short  0, 664, 420, 1
-    .short  1, 665, 418, 1
-    .short  1, 666, 418, 1
-    .short  1, 667, 418, 1
-    .short  1, 668, 418, 1
-    .short  1, 669, 418, 1
-    .short  2, 670, 416, 1
-    .short  2, 671, 416, 1
-    .short  3, 672, 414, 1
-    .short  3, 673, 414, 1
-    .short  4, 674, 412, 1
-    .short  5, 675, 410, 1
-    .short  6, 676, 408, 1
-    .short  7, 677, 406, 1
-    .short  9, 678, 402, 1
-    .short 11, 679, 398, 1
+corner_insets:
+    .short 11, 9, 7, 6, 5, 4, 3, 3, 2, 2, 1, 1, 1, 1, 1, 0
 
 prog_key_types:
     .byte '&', '|', '^', '~', 'C'
@@ -268,6 +261,76 @@ atom_gfe:       .long 0                  # _GTK_FRAME_EXTENTS atom
 atom_net_type:  .long 0                  # _NET_WM_WINDOW_TYPE atom
 atom_net_norm:  .long 0                  # _NET_WM_WINDOW_TYPE_NORMAL atom
 atom_net_move:  .long 0                  # _NET_WM_MOVERESIZE atom
+atom_norm_hints:.long 0                  # WM_NORMAL_HINTS atom
+atom_size_hints:.long 0                  # WM_SIZE_HINTS atom
+shape_opcode:   .byte 0                  # X11 SHAPE extension major opcode
+
+# X11 Cursor Resource Identifiers
+cursor_font_id: .long 0                  # Font ID for "cursor" font (base | 3)
+cur_left_right: .long 0                  # XC_sb_h_double_arrow = 108 (base | 4)
+cur_top_bottom: .long 0                  # XC_sb_v_double_arrow = 116 (base | 5)
+cur_top_left:   .long 0                  # XC_top_left_corner = 134 (base | 6)
+cur_top_right:  .long 0                  # XC_top_right_corner = 136 (base | 7)
+cur_bot_left:   .long 0                  # XC_bottom_left_corner = 12 (base | 8)
+cur_bot_right:  .long 0                  # XC_bottom_right_corner = 14 (base | 9)
+active_cursor:  .long 0                  # Currently active cursor kind (0..6, or -1)
+ptr_x:          .long 0                  # Latest pointer X coordinate
+ptr_y:          .long 0                  # Latest pointer Y coordinate
+
+# Backend Selection & Native Wayland Protocol State
+is_wayland:     .long 0                  # 0 = X11, 1 = Native Wayland
+force_x11:      .long 0                  # 1 if --x11 flag passed
+wl_next_id:     .long 2                  # Monotonic client Wayland object ID allocator
+wl_comp_id:     .long 0                  # Bound wl_compositor ID
+wl_shm_id:      .long 0                  # Bound wl_shm ID
+wl_xdg_id:      .long 0                  # Bound xdg_wm_base ID
+wl_seat_id:     .long 0                  # Bound wl_seat ID
+wl_cur_mgr_id:  .long 0                  # Bound wp_cursor_shape_manager_v1 ID
+wl_reg_comp_name:.long 0
+wl_reg_comp_ver: .long 0
+wl_reg_shm_name: .long 0
+wl_reg_shm_ver:  .long 0
+wl_reg_xdg_name: .long 0
+wl_reg_xdg_ver:  .long 0
+wl_reg_seat_name:.long 0
+wl_reg_seat_ver: .long 0
+wl_reg_cur_name: .long 0
+wl_reg_cur_ver:  .long 0
+wl_surf_id:     .long 0                  # wl_surface ID
+wl_xdg_surf_id: .long 0                  # xdg_surface ID
+wl_toplevel_id: .long 0                  # xdg_toplevel ID
+wl_pointer_id:  .long 0                  # wl_pointer ID
+wl_keyboard_id: .long 0                  # wl_keyboard ID
+wl_cur_dev_id:  .long 0                  # wp_cursor_shape_device_v1 ID
+wl_pool_id:     .long 0                  # wl_shm_pool ID
+wl_sync_id:     .long 0                  # wl_callback ID for initial sync
+wl_sync_done:   .long 0                  # 1 after wl_callback::done
+wl_configured:  .long 0                  # 1 after initial xdg_surface::configure
+wl_pending_w:   .long 0                  # Pending width from xdg_toplevel::configure
+wl_pending_h:   .long 0                  # Pending height from xdg_toplevel::configure
+wl_is_fullmax:  .long 0                  # 1 if maximized or fullscreen
+wl_ptr_serial:  .long 0                  # Serial from wl_pointer::enter
+wl_btn_serial:  .long 0                  # Serial from wl_pointer::button
+wl_shift_down:  .long 0                  # 1 if Shift modifier depressed on keyboard
+wl_cur_slot:    .long 0                  # Ping-pong SHM buffer slot (0 or 1)
+wl_rx_len:      .long 0                  # Unprocessed bytes in wl_rx_buf
+.align 8
+wl_shm_ptr:     .quad 0                  # Mapped memfd address (2 * MAX_FB_SIZE)
+wl_buf_ids:     .long 0, 0               # wl_buffer IDs for slots 0 & 1
+wl_buf_w:       .long 0, 0               # Width of wl_buffer in slots 0 & 1
+wl_buf_h:       .long 0, 0               # Height of wl_buffer in slots 0 & 1
+
+# Dynamic Window Geometry & Layout State
+.global win_w, win_h
+win_w:          .long DEFAULT_WIN_W      # Current window width
+win_h:          .long DEFAULT_WIN_H      # Current window height
+kp_btn_w:       .long 89                 # Dynamic button width
+kp_btn_h:       .long 66                 # Dynamic button height
+kp_stride_x:    .long 99                 # Dynamic column stride
+kp_stride_y:    .long 74                 # Dynamic row stride
+kp_x0:          .long 17                 # Dynamic keypad start x
+kp_y0:          .long 218                # Dynamic keypad start y
+card_h:         .long 140                # Dynamic display card height
 
 # Interactive GUI State
 curr_mode:      .long 0                  # Mode: 0 = Basic, 1 = Scientific, 2 = Programmer
@@ -311,6 +374,10 @@ poll_pfd:
 ev_packet:      .skip 64                 # Incoming 32-byte X11 event packet buffer
 auth_cookie:    .skip 16                 # 16-byte MIT-MAGIC-COOKIE-1 binary cookie
 sock_addr:      .skip 128                # struct sockaddr_un for /tmp/.X11-unix/X0
+
+.section .bss
+.align 16
+wl_rx_buf:      .skip 16384              # Wayland incoming event stream buffer
 
 # ==============================================================================
 # Executable Code Section (.text)
@@ -356,7 +423,7 @@ _start:
     cmpb $'-', 1(%rsi)
     jne .chk_h
     cmpb $'v', 2(%rsi)
-    jne .chk_long_h
+    jne .chk_long_x11
     cmpb $'e', 3(%rsi)
     jne .chk_long_h
     cmpb $'r', 4(%rsi)
@@ -377,6 +444,18 @@ _start:
     jne .alloc_fb
     cmpb $0, 2(%rsi)
     je .print_help
+
+.chk_long_x11:
+    cmpb $'x', 2(%rsi)
+    jne .chk_long_h
+    cmpb $'1', 3(%rsi)
+    jne .chk_long_h
+    cmpb $'1', 4(%rsi)
+    jne .chk_long_h
+    cmpb $0, 5(%rsi)
+    jne .chk_long_h
+    movl $1, force_x11(%rip)
+    jmp .alloc_fb
 
 .chk_long_h:
     cmpb $'h', 2(%rsi)
@@ -412,12 +491,12 @@ _start:
     syscall
 
 .alloc_fb:
-    # 1. Allocate Framebuffer via sys_mmap (420x680x4 bytes = 1,142,400 bytes)
-    # Arguments: addr=0, len=FB_SIZE, prot=PROT_READ|PROT_WRITE(3),
+    # 1. Allocate Framebuffer via sys_mmap (up to 4K resolution, on-demand paged)
+    # Arguments: addr=0, len=MAX_FB_SIZE, prot=PROT_READ|PROT_WRITE(3),
     #            flags=MAP_PRIVATE|MAP_ANONYMOUS(0x22), fd=-1, offset=0
     mov $SYS_MMAP, %rax
     xor %rdi, %rdi
-    mov $FB_SIZE, %rsi
+    mov $MAX_FB_SIZE, %rsi
     mov $3, %rdx
     mov $0x22, %r10
     mov $-1, %r8
@@ -467,10 +546,10 @@ _start:
     je .set_m_open
     cmpb $'h', (%rsi)
     je .set_h_open
-    jmp .do_render_dump
+    jmp .chk_custom_size
 .set_m_open:
     movl $1, menu_open(%rip)
-    jmp .do_render_dump
+    jmp .chk_custom_size
 .set_h_open:
     movl $1, history_open(%rip)
     movl $3, history_count(%rip)
@@ -530,6 +609,30 @@ _start:
     movb $'2', 2(%rdi)
     movb $'0', 3(%rdi)
     movb $0, 4(%rdi)
+
+.chk_custom_size:
+    # Optional width in argv[5] and height in argv[6]
+    mov initial_rsp(%rip), %rax
+    mov (%rax), %rcx
+    cmp $7, %rcx
+    jl .do_render_dump
+
+    mov 48(%rax), %rdi                   # argv[5] = width
+    call parse_ascii_uint
+    cmp $MIN_WIN_W, %eax
+    jl 1f
+    cmp $MAX_WIN_W, %eax
+    jg 1f
+    mov %eax, win_w(%rip)
+1:
+    mov initial_rsp(%rip), %rax
+    mov 56(%rax), %rdi                   # argv[6] = height
+    call parse_ascii_uint
+    cmp $MIN_WIN_H, %eax
+    jl .do_render_dump
+    cmp $MAX_WIN_H, %eax
+    jg .do_render_dump
+    mov %eax, win_h(%rip)
 
 .do_render_dump:
     # Set up realistic mock display values based on selected mode
@@ -618,73 +721,83 @@ _start:
     jl exit_fail
     mov %rax, %r12                       # %r12 = destination file descriptor
 
-    # Write PPM header: "P6\n420 680\n255\n" (15 bytes)
-    sub $32, %rsp
-    movb $'P', (%rsp)
-    movb $'6', 1(%rsp)
-    movb $'\n', 2(%rsp)
-    movb $'4', 3(%rsp)
-    movb $'2', 4(%rsp)
-    movb $'0', 5(%rsp)
-    movb $' ', 6(%rsp)
-    movb $'6', 7(%rsp)
-    movb $'8', 8(%rsp)
-    movb $'0', 9(%rsp)
-    movb $'\n', 10(%rsp)
-    movb $'2', 11(%rsp)
-    movb $'5', 12(%rsp)
-    movb $'5', 13(%rsp)
-    movb $'\n', 14(%rsp)
+        # Format and write dynamic PPM header: "P6\n<w> <h>\n255\n"
+    sub $64, %rsp
+    mov %rsp, %rdi
+    movb $'P', (%rdi)
+    movb $'6', 1(%rdi)
+    movb $'\n', 2(%rdi)
+    add $3, %rdi
 
+    mov win_w(%rip), %eax
+    call append_dec_uint
+
+    movb $' ', (%rdi)
+    inc %rdi
+
+    mov win_h(%rip), %eax
+    call append_dec_uint
+
+    movb $'\n', (%rdi)
+    movb $'2', 1(%rdi)
+    movb $'5', 2(%rdi)
+    movb $'5', 3(%rdi)
+    movb $'\n', 4(%rdi)
+    add $5, %rdi
+
+    mov %rdi, %rdx
+    sub %rsp, %rdx                       # %rdx = header length
     mov $SYS_WRITE, %rax
     mov %r12, %rdi
     mov %rsp, %rsi
-    mov $15, %rdx
     syscall
-    add $32, %rsp
+    add $64, %rsp
 
-    # Convert 32-bit ARGB pixels to 24-bit RGB and write row-by-row (1260 bytes/row)
-    sub $1280, %rsp
-    xor %r13, %r13                       # %r13 = row index (0..WIN_H-1)
+    # Convert 32-bit ARGB pixels to 24-bit RGB and write row-by-row
+    # Allocate 12KB stack buffer for up to 3840px width (3840*3 = 11520 bytes)
+    sub $12288, %rsp
+    xor %r13, %r13                       # %r13 = row index (0..win_h-1)
 .dump_row_loop:
-    cmp $WIN_H, %r13
+    cmp win_h(%rip), %r13d
     jge .dump_done
 
-    mov %r13, %rax
-    imul $WIN_W, %rax
+    mov %r13d, %eax
+    imul win_w(%rip), %eax
     shl $2, %rax
     add fb_ptr(%rip), %rax
     mov %rax, %r14                       # %r14 = pointer to current row in framebuffer
 
     mov %rsp, %r15                       # %r15 = output row buffer pointer
-    xor %rcx, %rcx                       # %rcx = column index (0..WIN_W-1)
+    xor %rcx, %rcx                       # %rcx = column index (0..win_w-1)
 .dump_col_loop:
-    cmp $WIN_W, %rcx
+    cmp win_w(%rip), %ecx
     jge .dump_write_row
     mov (%r14, %rcx, 4), %eax            # Read 0x00RRGGBB
     mov %eax, %edx
-    shr $16, %edx                        # Extract Red
-    movb %dl, (%r15)
+    shr $16, %edx
+    movb %dl, (%r15)                     # R
     mov %eax, %edx
-    shr $8, %edx                         # Extract Green
-    movb %dl, 1(%r15)
-    movb %al, 2(%r15)                    # Extract Blue
+    shr $8, %edx
+    movb %dl, 1(%r15)                    # G
+    movb %al, 2(%r15)                    # B
     add $3, %r15
     inc %rcx
     jmp .dump_col_loop
 
 .dump_write_row:
+    mov win_w(%rip), %eax
+    imul $3, %eax
+    mov %eax, %edx                       # %rdx = bytes to write (win_w * 3)
     mov $SYS_WRITE, %rax
     mov %r12, %rdi
     mov %rsp, %rsi
-    mov $1260, %rdx                      # 420 pixels * 3 bytes = 1260 bytes
     syscall
 
     inc %r13
     jmp .dump_row_loop
 
 .dump_done:
-    add $1280, %rsp
+    add $12288, %rsp
     mov $SYS_CLOSE, %rax
     mov %r12, %rdi
     syscall
@@ -694,7 +807,26 @@ _start:
     syscall
 
 .not_dump:
-    # 3. Extract XAuthority Cookie from ~/.Xauthority
+    # 3. Try Native Wayland Backend first unless --x11 was specified
+    cmpl $0, force_x11(%rip)
+    jne .try_x11
+
+    call wl_try_connect
+    test %rax, %rax
+    jz .try_x11
+
+    call wl_init
+    test %rax, %rax
+    jnz .backend_ready
+
+    # Wayland handshake failed -> close socket and fall back to X11
+    mov $SYS_CLOSE, %rax
+    mov sock_fd(%rip), %rdi
+    syscall
+    movl $0, is_wayland(%rip)
+
+.try_x11:
+    # 3b. Extract XAuthority Cookie from ~/.Xauthority
     call x11_load_cookie
 
     # 4. Connect to UNIX domain socket at /tmp/.X11-unix/X0
@@ -731,6 +863,7 @@ _start:
     # 6. Initialize Window with CSD, rounded shapes, and Libadwaita properties
     call x11_init_window
 
+.backend_ready:
     # Initialize default display buffer
     lea disp_buf(%rip), %rdi
     lea str_default_disp(%rip), %rsi
@@ -744,7 +877,13 @@ main_loop:
     jz wait_event
 
     call render_ui                       # Render dirty components to framebuffer
+    cmpl $0, is_wayland(%rip)
+    jne .do_wl_blit
     call x11_blit_fb                     # Push framebuffer pixels to X11 window
+    jmp .blit_finished
+.do_wl_blit:
+    call wl_blit_fb                      # Push framebuffer pixels to Wayland wl_shm
+.blit_finished:
     movl $0, dirty(%rip)                 # Reset dirty flag
 
 wait_event:
@@ -760,6 +899,9 @@ wait_event:
     jl exit_clean                        # Error / signal -> clean exit
     jz main_loop                         # Timeout -> check dirty and continue
 
+    cmpl $0, is_wayland(%rip)
+    jne .read_wl_events
+
     # Read incoming 32-byte X11 event packet
     mov $SYS_READ, %rax
     mov sock_fd(%rip), %rdi
@@ -769,8 +911,14 @@ wait_event:
     cmp $32, %rax
     jne exit_clean                       # Connection closed by X server
 
-    # Dispatch event
+    # Dispatch X11 event
     call handle_x11_event
+    jmp main_loop
+
+.read_wl_events:
+    call wl_recv_and_dispatch
+    test %rax, %rax
+    jz exit_clean                        # Connection closed by Wayland compositor
     jmp main_loop
 
 exit_clean:
@@ -985,6 +1133,20 @@ x11_handshake:
     mov %rax, win_id(%rip)               # Assign window ID = base | 1
     add $1, %eax
     mov %rax, gc_id(%rip)                # Assign Graphics Context ID = base | 2
+    add $1, %eax
+    mov %eax, cursor_font_id(%rip)       # Assign cursor font ID = base | 3
+    add $1, %eax
+    mov %eax, cur_left_right(%rip)       # base | 4 (XC_sb_h_double_arrow)
+    add $1, %eax
+    mov %eax, cur_top_bottom(%rip)       # base | 5 (XC_sb_v_double_arrow)
+    add $1, %eax
+    mov %eax, cur_top_left(%rip)         # base | 6 (XC_top_left_corner)
+    add $1, %eax
+    mov %eax, cur_top_right(%rip)        # base | 7 (XC_top_right_corner)
+    add $1, %eax
+    mov %eax, cur_bot_left(%rip)         # base | 8 (XC_bottom_left_corner)
+    add $1, %eax
+    mov %eax, cur_bot_right(%rip)        # base | 9 (XC_bottom_right_corner)
 
     # Parse setup data to locate root window ID:
     # vendor_length is at offset 16; padded to 4-byte boundary
@@ -1133,6 +1295,86 @@ x11_init_window:
     call x11_atom
     mov %eax, atom_net_move(%rip)
 
+    # Intern size hints atoms
+    lea str_wm_norm_hints(%rip), %rdi
+    call x11_atom
+    mov %eax, atom_norm_hints(%rip)
+
+    lea str_wm_size_hints(%rip), %rdi
+    call x11_atom
+    mov %eax, atom_size_hints(%rip)
+
+    # Open standard "cursor" font (Opcode 45, Length 5 words = 20 bytes)
+    movl $0x0005002D, (%rsp)             # Opcode 45, Length 5
+    mov cursor_font_id(%rip), %eax
+    mov %eax, 4(%rsp)                    # Font ID
+    movw $6, 8(%rsp)                     # Name length = 6
+    movw $0, 10(%rsp)                    # Pad = 0
+    movl $0x73727563, 12(%rsp)           # "curs"
+    movl $0x0000726F, 16(%rsp)           # "or\0\0"
+
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $20, %rdx
+    syscall
+
+    # Create standard resizing glyph cursors
+    # 1. Left/Right: XC_sb_h_double_arrow = 108
+    mov cur_left_right(%rip), %edi
+    mov $108, %esi
+    call x11_create_cursor
+
+    # 2. Top/Bottom: XC_sb_v_double_arrow = 116
+    mov cur_top_bottom(%rip), %edi
+    mov $116, %esi
+    call x11_create_cursor
+
+    # 3. Top-Left: XC_top_left_corner = 134
+    mov cur_top_left(%rip), %edi
+    mov $134, %esi
+    call x11_create_cursor
+
+    # 4. Top-Right: XC_top_right_corner = 136
+    mov cur_top_right(%rip), %edi
+    mov $136, %esi
+    call x11_create_cursor
+
+    # 5. Bottom-Left: XC_bottom_left_corner = 12
+    mov cur_bot_left(%rip), %edi
+    mov $12, %esi
+    call x11_create_cursor
+
+    # 6. Bottom-Right: XC_bottom_right_corner = 14
+    mov cur_bot_right(%rip), %edi
+    mov $14, %esi
+    call x11_create_cursor
+
+    # Query SHAPE extension once at startup
+    movl $0x00040062, (%rsp)             # Opcode 98 (0x62), Length 4
+    movw $5, 4(%rsp)                     # Name length = 5
+    movw $0, 6(%rsp)                     # Pad
+    movl $0x50414853, 8(%rsp)            # "SHAP"
+    movl $0x00000045, 12(%rsp)           # "E\0\0\0"
+
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $16, %rdx
+    syscall
+
+    mov $SYS_READ, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $32, %rdx
+    syscall
+
+    cmpb $1, 8(%rsp)                     # Check 'present' field at offset 8
+    jne .no_shape_ext
+    movzbq 9(%rsp), %rax                 # Read major_opcode at offset 9
+    movb %al, shape_opcode(%rip)
+.no_shape_ext:
+
     # 1. CreateWindow (Opcode 1, length 10 words = 40 bytes)
     movl $0x000A0001, (%rsp)             # Opcode 1, Length 10
     mov win_id(%rip), %eax
@@ -1140,13 +1382,16 @@ x11_init_window:
     mov root_id(%rip), %eax
     mov %eax, 8(%rsp)                    # Parent (Root Window) ID
     movl $0x00640064, 12(%rsp)           # x = 100, y = 100
-    movl $((WIN_H << 16) | WIN_W), 16(%rsp) # w = 420, h = 680
+    mov win_h(%rip), %edx
+    shl $16, %edx
+    or win_w(%rip), %edx
+    mov %edx, 16(%rsp)                   # w = win_w, h = win_h
     movl $0x00010000, 20(%rsp)           # border_width = 0, class = InputOutput (1)
     movl $0, 24(%rsp)                    # visual = CopyFromParent (0)
     movl $0x00000802, 28(%rsp)           # value_mask = CWBackPixel (2) | CWEventMask (0x800)
     movl $COL_BG, 32(%rsp)               # Background pixel color
-    # Event Mask: Exposure(0x8000) | PointerMotion(0x40) | ButtonPress(4) | ButtonRelease(8) | KeyPress(1)
-    movl $0x0000804D, 36(%rsp)
+    # Event Mask: Exposure(0x8000) | PointerMotion(0x40) | ButtonPress(4) | ButtonRelease(8) | KeyPress(1) | StructureNotify(0x20000)
+    movl $0x0002804D, 36(%rsp)
 
     mov $SYS_WRITE, %rax
     mov sock_fd(%rip), %rdi
@@ -1204,8 +1449,69 @@ x11_init_window:
     mov $28, %rdx
     syscall
 
-    # 5. Suppress System Titlebar & Frame (_MOTIF_WM_HINTS)
-    # Tells window manager to disable server-side titlebars (enabling Libadwaita CSD)
+    # 4b. Set WM_NORMAL_HINTS (Size Hints) to enable window resizing with min/max dimensions
+    mov atom_norm_hints(%rip), %eax
+    test %eax, %eax
+    jz .skip_size_hints
+    movl $0x00180012, (%rsp)             # Opcode 18, Length 24 words = 96 bytes
+    mov win_id(%rip), %edx
+    mov %edx, 4(%rsp)
+    mov %eax, 8(%rsp)                    # Property: WM_NORMAL_HINTS
+    mov atom_size_hints(%rip), %eax
+    mov %eax, 12(%rsp)                   # Type: WM_SIZE_HINTS
+    movl $32, 16(%rsp)                   # Format = 32-bit
+    movl $18, 20(%rsp)                   # 18 items
+    movl $0x00000030, 24(%rsp)           # flags: PMinSize (16 = 0x10) | PMaxSize (32 = 0x20)
+    movl $0, 28(%rsp)
+    movl $0, 32(%rsp)
+    mov win_w(%rip), %eax
+    mov %eax, 36(%rsp)                   # width
+    mov win_h(%rip), %eax
+    mov %eax, 40(%rsp)                   # height
+    movl $MIN_WIN_W, 44(%rsp)            # min_width = 360
+    movl $MIN_WIN_H, 48(%rsp)            # min_height = 500
+    movl $MAX_WIN_W, 52(%rsp)            # max_width = 1600
+    movl $MAX_WIN_H, 56(%rsp)            # max_height = 1200
+    movl $1, 60(%rsp)                    # width_inc = 1
+    movl $1, 64(%rsp)                    # height_inc = 1
+    movl $0, 68(%rsp)                    # min_aspect.x
+    movl $0, 72(%rsp)                    # min_aspect.y
+    movl $0, 76(%rsp)                    # max_aspect.x
+    movl $0, 80(%rsp)                    # max_aspect.y
+    movl $MIN_WIN_W, 84(%rsp)            # base_width = 360
+    movl $MIN_WIN_H, 88(%rsp)            # base_height = 500
+    movl $1, 92(%rsp)                    # win_gravity = 1
+
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $96, %rdx
+    syscall
+.skip_size_hints:
+
+    # 4c. Set _NET_WM_WINDOW_TYPE = _NET_WM_WINDOW_TYPE_NORMAL
+    mov atom_net_type(%rip), %eax
+    test %eax, %eax
+    jz .skip_net_type
+    movl $0x00070012, (%rsp)             # Opcode 18, Length 7 words = 28 bytes
+    mov win_id(%rip), %edx
+    mov %edx, 4(%rsp)
+    mov %eax, 8(%rsp)                    # Property: _NET_WM_WINDOW_TYPE
+    movl $4, 12(%rsp)                    # Type: XA_ATOM (4)
+    movl $32, 16(%rsp)                   # Format = 32-bit
+    movl $1, 20(%rsp)                    # 1 item
+    mov atom_net_norm(%rip), %eax
+    mov %eax, 24(%rsp)                   # Value: _NET_WM_WINDOW_TYPE_NORMAL
+
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $28, %rdx
+    syscall
+.skip_net_type:
+
+    # 5. Configure Libadwaita CSD Window (_MOTIF_WM_HINTS)
+    # flags = MWM_HINTS_DECORATIONS (2), decorations = 0 (Client provides CSD)
     mov atom_mwm(%rip), %eax
     test %eax, %eax
     jz .skip_mwm
@@ -1215,10 +1521,10 @@ x11_init_window:
     mov %eax, 8(%rsp)                    # Property: _MOTIF_WM_HINTS
     mov %eax, 12(%rsp)                   # Type: _MOTIF_WM_HINTS
     movl $32, 16(%rsp)                   # Format = 32-bit
-    movl $5, 20(%rsp)                    # Num items = 5 (flags, functions, decorations, input_mode, status)
+    movl $5, 20(%rsp)                    # Num items = 5
     movl $2, 24(%rsp)                    # flags = MWM_HINTS_DECORATIONS (2)
-    movl $0, 28(%rsp)                    # functions = 0
-    movl $0, 32(%rsp)                    # decorations = 0 (No decorations!)
+    movl $0, 28(%rsp)                    # functions = 0 (default: all allowed)
+    movl $0, 32(%rsp)                    # decorations = 0 (Client provides CSD)
     movl $0, 36(%rsp)
     movl $0, 40(%rsp)
 
@@ -1247,48 +1553,14 @@ x11_init_window:
     ret
 
 # ------------------------------------------------------------------------------
-# x11_set_window_shape:
-# Clips the physical X11 window into rounded corners using the X11 Shape Extension.
-#
-# Protocol Steps:
-#   1. Sends QueryExtension (Opcode 98) for "SHAPE" (5 bytes).
-#   2. Parses reply to read extension presence and dynamic major_opcode.
-#   3. If supported, constructs ShapeRectangles request:
-#      - major_opcode = from query reply (typically 129)
-#      - minor_opcode = 1 (ShapeRectangles)
-#      - dest_kind    = 0 (ShapeBounding)
-#      - op           = 0 (ShapeSet)
-#      - copies 33 clipping rectangles from shape_rects_table.
-#   4. Sends request to X server, clipping the outer window mask.
-# ------------------------------------------------------------------------------
 x11_set_window_shape:
+    movzbq shape_opcode(%rip), %r10
+    test %r10, %r10
+    jz .shape_done                       # If SHAPE extension not supported, return
+
     push %rbp
     mov %rsp, %rbp
     sub $320, %rsp
-
-    # QueryExtension (Opcode 98, length 4 words) for "SHAPE"
-    movl $0x00040062, (%rsp)             # Opcode 98 (0x62), Length 4
-    movw $5, 4(%rsp)                     # Name length = 5
-    movw $0, 6(%rsp)                     # Pad
-    movl $0x50414853, 8(%rsp)            # "SHAP"
-    movl $0x00000045, 12(%rsp)           # "E\0\0\0"
-
-    mov $SYS_WRITE, %rax
-    mov sock_fd(%rip), %rdi
-    mov %rsp, %rsi
-    mov $16, %rdx
-    syscall
-
-    # Read 32-byte QueryExtension reply
-    mov $SYS_READ, %rax
-    mov sock_fd(%rip), %rdi
-    mov %rsp, %rsi
-    mov $32, %rdx
-    syscall
-
-    cmpb $1, 8(%rsp)                     # Check 'present' field at offset 8
-    jne .shape_done
-    movzbq 9(%rsp), %r10                 # Read major_opcode at offset 9
 
     # ShapeRectangles Header (Minor Opcode 1, Length 70 words = 280 bytes)
     # Wire layout:
@@ -1315,11 +1587,56 @@ x11_set_window_shape:
     movw $0, 12(%rsp)                    # x_offset = 0
     movw $0, 14(%rsp)                    # y_offset = 0
 
-    # Copy 33 rectangles (66 dwords) from shape_rects_table into request body (offset 16)
+    # Dynamically build 33 clipping rectangles at offset 16(%rsp) matching win_w & win_h
     lea 16(%rsp), %rdi
-    lea shape_rects_table(%rip), %rsi
-    mov $66, %ecx
-    rep movsl
+    lea corner_insets(%rip), %rsi
+
+    # Top 16 rows (rows 0..15)
+    xor %rcx, %rcx
+.sr_top_loop:
+    movzwl (%rsi, %rcx, 2), %eax         # %eax = inset
+    movw %ax, (%rdi)                     # x = inset
+    movw %cx, 2(%rdi)                    # y = i
+    mov win_w(%rip), %edx
+    sub %eax, %edx
+    sub %eax, %edx                       # w = win_w - 2 * inset
+    movw %dx, 4(%rdi)
+    movw $1, 6(%rdi)                     # h = 1
+    add $8, %rdi
+    inc %rcx
+    cmp $16, %rcx
+    jl .sr_top_loop
+
+    # Middle rectangle (index 16)
+    movw $0, (%rdi)                      # x = 0
+    movw $16, 2(%rdi)                    # y = 16
+    mov win_w(%rip), %ax
+    movw %ax, 4(%rdi)                    # w = win_w
+    mov win_h(%rip), %ax
+    sub $32, %ax                         # h = win_h - 32
+    movw %ax, 6(%rdi)
+    add $8, %rdi
+
+    # Bottom 16 rows (rows 17..32)
+    xor %rcx, %rcx
+.sr_bot_loop:
+    mov $15, %rax
+    sub %rcx, %rax                       # 15 - i
+    movzwl (%rsi, %rax, 2), %eax         # inset
+    movw %ax, (%rdi)                     # x = inset
+    mov win_h(%rip), %edx
+    sub $16, %edx
+    add %ecx, %edx                       # y = win_h - 16 + i
+    movw %dx, 2(%rdi)
+    mov win_w(%rip), %edx
+    sub %eax, %edx
+    sub %eax, %edx                       # w = win_w - 2 * inset
+    movw %dx, 4(%rdi)
+    movw $1, 6(%rdi)                     # h = 1
+    add $8, %rdi
+    inc %rcx
+    cmp $16, %rcx
+    jl .sr_bot_loop
 
     # Send ShapeRectangles request for ShapeBounding (dest_kind = 0)
     mov $SYS_WRITE, %rax
@@ -1336,49 +1653,65 @@ x11_set_window_shape:
     mov $280, %rdx
     syscall
 
-.shape_done:
     leave
+.shape_done:
     ret
 
-# ------------------------------------------------------------------------------
-# x11_blit_fb:
-# Transfers the software framebuffer pixels to the X11 window.
-#
-# Chunking Strategy:
-#   To prevent exceeding the X11 server socket buffer limit, the 680-row
-#   framebuffer is transferred in vertical slices of 32 rows each using PutImage
-#   (Opcode 72, ZPixmap format, 24/32-bit depth).
 # ------------------------------------------------------------------------------
 x11_blit_fb:
     push %rbp
     mov %rsp, %rbp
-    sub $64, %rsp
+    push %r12
+    push %r13
+    push %r14
+    push %rbx
+    sub $48, %rsp
 
-    xor %r12, %r12                       # %r12 = current starting row (y)
+    xor %r12d, %r12d                     # %r12d = current starting row (y)
 .blit_loop:
-    cmp $WIN_H, %r12
+    cmp win_h(%rip), %r12d
     jge .blit_done
-    mov $32, %r13                        # %r13 = rows in this slice (default 32)
-    mov $WIN_H, %rax
-    sub %r12, %rax
-    cmp %r13, %rax
-    cmovl %rax, %r13                     # Clamp to remaining window height
 
-    # Calculate request word length: 6 header words + (WIN_W * chunk_rows)
-    mov $WIN_W, %rax
-    imul %r13, %rax
-    add $6, %rax
+    # Dynamic slice row count: rows = min(32, 60000 / win_w), at least 4
+    mov $60000, %eax
+    xor %edx, %edx
+    mov win_w(%rip), %ecx
+    test %ecx, %ecx
+    jle .blit_done
+    div %ecx
+    cmp $32, %eax
+    jle .b_r_ok
+    mov $32, %eax
+.b_r_ok:
+    cmp $4, %eax
+    jge .b_min_ok
+    mov $4, %eax
+.b_min_ok:
+    mov %eax, %r13d                      # %r13d = rows in this slice
+
+    mov win_h(%rip), %eax
+    sub %r12d, %eax
+    cmp %r13d, %eax
+    cmovl %eax, %r13d                    # Clamp to remaining window height
+
+    # Pixel count for this slice = win_w * chunk_rows
+    mov win_w(%rip), %eax
+    imul %r13d, %eax
+    mov %eax, %ebx                       # %ebx = pixel count in chunk
+
+    # Request word length: 6 header words + pixel count
+    lea 6(%rbx), %eax
 
     # PutImage Request Header (Opcode 72 = 0x48, format 2 = ZPixmap)
-    mov %rax, %rdx
-    shl $16, %rdx
-    or $0x0248, %rdx
-    mov %edx, (%rsp)                     # Opcode 72, Format 2, Length
+    shl $16, %eax
+    or $0x0248, %eax
+    mov %eax, (%rsp)                     # Opcode 72, Format 2, Length
     mov win_id(%rip), %eax
     mov %eax, 4(%rsp)                    # Destination Drawable ID
     mov gc_id(%rip), %eax
     mov %eax, 8(%rsp)                    # GC ID
-    movw $WIN_W, 12(%rsp)                # Width = 420
+    mov win_w(%rip), %ax
+    movw %ax, 12(%rsp)                   # Width = win_w
     movw %r13w, 14(%rsp)                 # Height = chunk_rows
     movw $0, 16(%rsp)                    # dst_x = 0
     movw %r12w, 18(%rsp)                 # dst_y = current row
@@ -1393,29 +1726,36 @@ x11_blit_fb:
     mov $24, %rdx
     syscall
 
-    # Stream pixel payload for this vertical chunk directly from framebuffer
-    mov %r12, %rax
-    imul $WIN_W * 4, %rax
+    # Stream pixel payload directly from framebuffer with stride win_w * 4
+    mov %r12d, %eax
+    imul win_w(%rip), %eax
+    shl $2, %rax
     add fb_ptr(%rip), %rax
     mov %rax, %rsi                       # %rsi = chunk source memory address
 
-    mov $WIN_W * 4, %rax
-    imul %r13, %rax
+    # Exact byte length = pixel_count * 4
+    mov %ebx, %eax
+    shl $2, %rax
     mov %rax, %rdx                       # %rdx = chunk byte length
 
     mov $SYS_WRITE, %rax
     mov sock_fd(%rip), %rdi
     syscall
 
-    add %r13, %r12                       # Advance to next slice
+    add %r13d, %r12d                     # Advance to next slice
     jmp .blit_loop
 
 .blit_done:
+    add $48, %rsp
+    pop %rbx
+    pop %r14
+    pop %r13
+    pop %r12
     leave
     ret
 
 # ------------------------------------------------------------------------------
-# x11_start_drag:
+x11_start_drag:
 # Triggers native window movement via EWMH _NET_WM_MOVERESIZE ClientMessage.
 # Sent when the user clicks and drags the custom Libadwaita HeaderBar.
 # ------------------------------------------------------------------------------
@@ -1441,9 +1781,9 @@ x11_start_drag:
     mov atom_net_move(%rip), %eax
     mov %eax, 8(%rdi)                    # Message type: _NET_WM_MOVERESIZE
     # Mouse root coordinates from trigger event
-    movzwl ev_packet+20(%rip), %eax
+    movswl ev_packet+20(%rip), %eax
     mov %eax, 12(%rdi)                   # root_x
-    movzwl ev_packet+22(%rip), %eax
+    movswl ev_packet+22(%rip), %eax
     mov %eax, 16(%rdi)                   # root_y
     movl $8, 20(%rdi)                    # Action: _NET_WM_MOVERESIZE_MOVE (8)
     movl $1, 24(%rdi)                    # Button 1
@@ -1457,6 +1797,228 @@ x11_start_drag:
     syscall
     add $64, %rsp
 .drag_ret:
+    ret
+
+# ------------------------------------------------------------------------------
+# x11_create_cursor:
+# Inputs: %edi = cursor ID (cid), %esi = glyph index (CARD16)
+# ------------------------------------------------------------------------------
+x11_create_cursor:
+    sub $48, %rsp
+    movl $0x0008005E, (%rsp)             # Opcode 94 (CreateGlyphCursor), Length 8 words = 32 bytes
+    mov %edi, 4(%rsp)                    # cid
+    mov cursor_font_id(%rip), %eax
+    mov %eax, 8(%rsp)                    # source-font
+    mov %eax, 12(%rsp)                   # mask-font
+    movw %si, 16(%rsp)                   # source-char = glyph
+    inc %si
+    movw %si, 18(%rsp)                   # mask-char = glyph + 1
+    # fore-color: white (0xFFFF, 0xFFFF, 0xFFFF)
+    movw $0xFFFF, 20(%rsp)
+    movw $0xFFFF, 22(%rsp)
+    movw $0xFFFF, 24(%rsp)
+    # back-color: black (0x0000, 0x0000, 0x0000)
+    movw $0x0000, 26(%rsp)
+    movw $0x0000, 28(%rsp)
+    movw $0x0000, 30(%rsp)
+
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $32, %rdx
+    syscall
+    add $48, %rsp
+    ret
+
+# ------------------------------------------------------------------------------
+# x11_set_cursor:
+# Inputs: %edi = cursor ID (0 for default arrow pointer)
+# ------------------------------------------------------------------------------
+x11_set_cursor:
+    sub $32, %rsp
+    movl $0x00040002, (%rsp)             # ChangeWindowAttributes (Opcode 2), Length 4 words = 16 bytes
+    mov win_id(%rip), %eax
+    mov %eax, 4(%rsp)                    # Destination Window ID
+    movl $0x00004000, 8(%rsp)            # Value mask: CWCursor (0x4000)
+    mov %edi, 12(%rsp)                   # Cursor ID (or 0 = None)
+
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $16, %rdx
+    syscall
+    add $32, %rsp
+    ret
+
+# ------------------------------------------------------------------------------
+# x11_update_motion_cursor:
+# Checks pointer position (%ecx = x, %edx = y) against window edges/corners
+# and sets the appropriate resize double-arrow cursor or standard pointer.
+# ------------------------------------------------------------------------------
+# update_motion_cursor:
+# Determines cursor kind (0=default, 1=ew, 2=ns, 3=nw, 4=ne, 5=sw, 6=se)
+# from (%ecx = x, %edx = y) and dispatches to X11 or Wayland cursor backend.
+x11_update_motion_cursor:
+    push %rbx
+    xor %ebx, %ebx                       # Default: %ebx = 0 (standard pointer)
+
+    # 1. Bottom zone: y >= win_h - 20
+    mov win_h(%rip), %eax
+    sub $20, %eax
+    cmp %eax, %edx
+    jl .umc_chk_top
+
+    # In bottom 20px
+    cmp $20, %ecx
+    jl .umc_bot_left                     # x < 20 -> bottom-left corner
+    mov win_w(%rip), %eax
+    sub $20, %eax
+    cmp %eax, %ecx
+    jge .umc_bot_right                   # x >= win_w - 20 -> bottom-right corner
+    mov $2, %ebx                         # middle bottom -> vertical resize
+    jmp .umc_apply
+
+.umc_bot_left:
+    mov $5, %ebx
+    jmp .umc_apply
+
+.umc_bot_right:
+    mov $6, %ebx
+    jmp .umc_apply
+
+.umc_chk_top:
+    # 2. Top zone: y < 8
+    cmp $8, %edx
+    jge .umc_chk_sides
+
+    # Check if over header buttons:
+    # Menu button: x in 8..44
+    cmp $8, %ecx
+    jl .umc_top_left_or_edge
+    cmp $44, %ecx
+    jle .umc_apply                       # Over menu button -> default cursor
+
+    # Close button: x in win_w-48..win_w-12
+    mov win_w(%rip), %eax
+    sub $48, %eax
+    cmp %eax, %ecx
+    jl .umc_top_edge
+    add $36, %eax
+    cmp %eax, %ecx
+    jle .umc_apply                       # Over close button -> default cursor
+
+    # Top-right corner: x >= win_w - 12
+    mov $4, %ebx
+    jmp .umc_apply
+
+.umc_top_left_or_edge:
+    cmp $6, %ecx
+    jl .umc_top_left
+    mov $2, %ebx
+    jmp .umc_apply
+.umc_top_left:
+    mov $3, %ebx
+    jmp .umc_apply
+
+.umc_top_edge:
+    mov $2, %ebx
+    jmp .umc_apply
+
+.umc_chk_sides:
+    # 3. Left border: x < 12
+    cmp $12, %ecx
+    jge .umc_chk_right
+    mov $1, %ebx
+    jmp .umc_apply
+
+.umc_chk_right:
+    # 4. Right border: x >= win_w - 12
+    mov win_w(%rip), %eax
+    sub $12, %eax
+    cmp %eax, %ecx
+    jl .umc_apply                        # Inside window body -> default cursor
+    mov $1, %ebx
+
+.umc_apply:
+    cmp active_cursor(%rip), %ebx
+    je .umc_done
+    mov %ebx, active_cursor(%rip)
+    cmpl $0, is_wayland(%rip)
+    jne .umc_wl
+
+    # Map kind (0..6) -> X11 cursor ID
+    xor %edi, %edi
+    test %ebx, %ebx
+    jz .umc_x11_call
+    cmp $1, %ebx; cmove cur_left_right(%rip), %edi
+    cmp $2, %ebx; cmove cur_top_bottom(%rip), %edi
+    cmp $3, %ebx; cmove cur_top_left(%rip), %edi
+    cmp $4, %ebx; cmove cur_top_right(%rip), %edi
+    cmp $5, %ebx; cmove cur_bot_left(%rip), %edi
+    cmp $6, %ebx; cmove cur_bot_right(%rip), %edi
+.umc_x11_call:
+    call x11_set_cursor
+    jmp .umc_done
+
+.umc_wl:
+    mov %ebx, %edi
+    call wl_set_cursor_kind
+
+.umc_done:
+    pop %rbx
+    ret
+
+# Unified window drag/resize dispatchers (X11 or Wayland)
+start_drag:
+    cmpl $0, is_wayland(%rip)
+    jne wl_start_drag
+    jmp x11_start_drag
+
+start_resize:
+    cmpl $0, is_wayland(%rip)
+    jne wl_start_resize
+    jmp x11_start_resize
+
+# ------------------------------------------------------------------------------
+# x11_start_resize:
+# Triggers native window resizing via EWMH _NET_WM_MOVERESIZE ClientMessage.
+# Calling Convention: %edi = direction (0..7)
+# ------------------------------------------------------------------------------
+x11_start_resize:
+    mov atom_net_move(%rip), %eax
+    test %eax, %eax
+    jz .resize_ret
+
+    sub $64, %rsp
+    movl $0x000B0019, (%rsp)             # SendEvent (Opcode 25), Length 11
+    mov root_id(%rip), %eax
+    mov %eax, 4(%rsp)                    # Destination: Root Window
+    movl $0x00180000, 8(%rsp)            # SubstructureRedirect | SubstructureNotify
+
+    # ClientMessage Event Body (32 bytes)
+    lea 12(%rsp), %rsi
+    movb $33, (%rsi)                     # ClientMessage (33)
+    movb $32, 1(%rsi)                    # Format 32-bit
+    movw $0, 2(%rsi)
+    mov win_id(%rip), %eax
+    mov %eax, 4(%rsi)                    # Subject window
+    mov atom_net_move(%rip), %eax
+    mov %eax, 8(%rsi)                    # Message type: _NET_WM_MOVERESIZE
+    movswl ev_packet+20(%rip), %eax
+    mov %eax, 12(%rsi)                   # root_x
+    movswl ev_packet+22(%rip), %eax
+    mov %eax, 16(%rsi)                   # root_y
+    mov %edi, 20(%rsi)                   # Action: resize direction (0..7)
+    movl $1, 24(%rsi)                    # Button 1
+    movl $1, 28(%rsi)                    # Source indication = Normal application
+
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $44, %rdx
+    syscall
+    add $64, %rsp
+.resize_ret:
     ret
 
 # ==============================================================================
@@ -1484,7 +2046,7 @@ draw_rect:
     push %rcx
     # Calculate row start: fb_ptr + 4 * (y * WIN_W + x)
     mov %r13d, %eax
-    imul $WIN_W, %eax
+    imul win_w(%rip), %eax
     add %r12d, %eax
     shl $2, %rax
     add fb_ptr(%rip), %rax
@@ -1644,7 +2206,7 @@ draw_squircle:
 
     mov %r13d, %edx
     add %eax, %edx                       # screen_y = y + py
-    cmp $WIN_H, %edx
+    cmp win_h(%rip), %edx
     jge .sq_row_next
     test %edx, %edx
     jl .sq_row_next
@@ -1670,8 +2232,8 @@ draw_squircle:
 .sq_got_qy:
     mov %ecx, -88(%rbp)                  # Store qy
 
-    # Base framebuffer pointer for this row: fb_ptr + 4 * (screen_y * WIN_W + x)
-    imul $WIN_W, %edx
+    # Base framebuffer pointer for this row: fb_ptr + 4 * (screen_y * win_w + x)
+    imul win_w(%rip), %edx
     add %r12d, %edx
     shl $2, %rdx
     add fb_ptr(%rip), %rdx
@@ -1685,7 +2247,7 @@ draw_squircle:
 
     mov %r12d, %edx
     add %eax, %edx                       # screen_x = x + px
-    cmp $WIN_W, %edx
+    cmp win_w(%rip), %edx
     jge .sq_col_next
     test %edx, %edx
     jl .sq_col_next
@@ -1913,13 +2475,13 @@ draw_glyph:
 
     mov %r13d, %edx
     add %eax, %edx                       # py = y + gy
-    cmp $WIN_H, %edx
+    cmp win_h(%rip), %edx
     jge .dg_s1_row_next
     test %edx, %edx
     jl .dg_s1_row_next
 
-    # Row framebuffer base: fb_ptr + 4 * (py * WIN_W + x)
-    imul $WIN_W, %edx
+    # Row framebuffer base: fb_ptr + 4 * (py * win_w + x)
+    imul win_w(%rip), %edx
     add %r12d, %edx
     shl $2, %rdx
     add fb_ptr(%rip), %rdx
@@ -1933,7 +2495,7 @@ draw_glyph:
 
     mov %r12d, %edx
     add %eax, %edx                       # px = x + gx
-    cmp $WIN_W, %edx
+    cmp win_w(%rip), %edx
     jge .dg_s1_col_next
     test %edx, %edx
     jl .dg_s1_col_next
@@ -1996,12 +2558,12 @@ draw_glyph:
 
     mov %r13d, %edx
     add %eax, %edx                       # py = y + gy
-    cmp $WIN_H, %edx
+    cmp win_h(%rip), %edx
     jge .dg_s2_row_next
     test %edx, %edx
     jl .dg_s2_row_next
 
-    imul $WIN_W, %edx
+    imul win_w(%rip), %edx
     add %r12d, %edx
     shl $2, %rdx
     add fb_ptr(%rip), %rdx
@@ -2015,7 +2577,7 @@ draw_glyph:
 
     mov %r12d, %edx
     add %eax, %edx                       # px = x + gx
-    cmp $WIN_W, %edx
+    cmp win_w(%rip), %edx
     jge .dg_s2_col_next
     test %edx, %edx
     jl .dg_s2_col_next
@@ -2066,12 +2628,12 @@ draw_glyph:
 
     mov %r13d, %edx
     add %eax, %edx                       # py = y + gy
-    cmp $WIN_H, %edx
+    cmp win_h(%rip), %edx
     jge .dg_s3_row_next
     test %edx, %edx
     jl .dg_s3_row_next
 
-    imul $WIN_W, %edx
+    imul win_w(%rip), %edx
     add %r12d, %edx
     shl $2, %rdx
     add fb_ptr(%rip), %rdx
@@ -2085,7 +2647,7 @@ draw_glyph:
 
     mov %r12d, %edx
     add %eax, %edx                       # px = x + gx
-    cmp $WIN_W, %edx
+    cmp win_w(%rip), %edx
     jge .dg_s3_col_next
     test %edx, %edx
     jl .dg_s3_col_next
@@ -2204,37 +2766,42 @@ draw_string:
 # ------------------------------------------------------------------------------
 
 # ------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
 # draw_clock_icon:
-# Draws a clean 16x16 clock icon inside History button (center 346, 25).
+# Draws a clean 16x16 clock icon.
+# Inputs: %edi = center_x, %esi = center_y
 # ------------------------------------------------------------------------------
 draw_clock_icon:
     push %rbp
     mov %rsp, %rbp
     sub $32, %rsp
-    movl $16, -4(%rbp)                   # cy = 16..34
+    mov %edi, -12(%rbp)                  # center_x
+    mov %esi, -16(%rbp)                  # center_y
+
+    movl $-9, -4(%rbp)                   # dy = -9..9
 .dci_y_loop:
-    cmpl $35, -4(%rbp)
+    cmpl $10, -4(%rbp)
     jge .dci_hands
-    movl $337, -8(%rbp)                  # cx = 337..355
+    movl $-9, -8(%rbp)                   # dx = -9..9
 .dci_x_loop:
-    cmpl $356, -8(%rbp)
+    cmpl $10, -8(%rbp)
     jge .dci_y_next
 
-    mov -8(%rbp), %eax
-    sub $346, %eax
+    mov -8(%rbp), %eax                  # dx
     imul %eax, %eax
-    mov -4(%rbp), %edx
-    sub $25, %edx
+    mov -4(%rbp), %edx                  # dy
     imul %edx, %edx
-    add %edx, %eax
+    add %edx, %eax                      # r^2 = dx^2 + dy^2
     cmp $42, %eax
     jl .dci_x_next
     cmp $72, %eax
     jg .dci_x_next
 
-    mov -4(%rbp), %eax
-    imul $WIN_W, %eax
-    add -8(%rbp), %eax
+    mov -16(%rbp), %eax
+    add -4(%rbp), %eax                  # y = center_y + dy
+    imul win_w(%rip), %eax
+    add -12(%rbp), %eax
+    add -8(%rbp), %eax                  # x = center_x + dx
     shl $2, %rax
     add fb_ptr(%rip), %rax
     movl $COL_TEXT_PRI, (%rax)
@@ -2248,14 +2815,20 @@ draw_clock_icon:
     jmp .dci_y_loop
 
 .dci_hands:
-    mov $345, %edi
-    mov $19, %esi
+    # Vertical hand: center_x - 1, center_y - 6, w=2, h=7
+    mov -12(%rbp), %edi
+    dec %edi
+    mov -16(%rbp), %esi
+    sub $6, %esi
     mov $2, %edx
     mov $7, %ecx
     mov $COL_TEXT_PRI, %r8d
     call draw_rect
-    mov $346, %edi
-    mov $24, %esi
+
+    # Horizontal hand: center_x, center_y - 1, w=6, h=2
+    mov -12(%rbp), %edi
+    mov -16(%rbp), %esi
+    dec %esi
     mov $6, %edx
     mov $2, %ecx
     mov $COL_TEXT_PRI, %r8d
@@ -2265,33 +2838,36 @@ draw_clock_icon:
 
 # ------------------------------------------------------------------------------
 # draw_close_icon:
-# Draws a bold 12x12 diagonal cross inside Close button (center 390, 25).
+# Draws a bold 12x12 diagonal cross.
+# Inputs: %edi = center_x, %esi = center_y
 # ------------------------------------------------------------------------------
 draw_close_icon:
     push %rbp
     mov %rsp, %rbp
-    sub $16, %rsp
+    sub $32, %rsp
+    mov %edi, -8(%rbp)                   # center_x
+    mov %esi, -12(%rbp)                  # center_y
     movl $-5, -4(%rbp)
 .dcr_loop:
     cmpl $6, -4(%rbp)
     jge .dcr_done
     mov -4(%rbp), %edx
 
-    mov $25, %eax
-    add %edx, %eax
-    imul $WIN_W, %eax
-    add $390, %eax
-    add %edx, %eax
+    mov -12(%rbp), %eax
+    add %edx, %eax                       # center_y + d
+    imul win_w(%rip), %eax
+    add -8(%rbp), %eax
+    add %edx, %eax                       # center_x + d
     shl $2, %rax
     add fb_ptr(%rip), %rax
     movl $COL_TEXT_PRI, (%rax)
     movl $COL_TEXT_PRI, 4(%rax)
 
-    mov $25, %eax
-    sub %edx, %eax
-    imul $WIN_W, %eax
-    add $390, %eax
-    add %edx, %eax
+    mov -12(%rbp), %eax
+    sub %edx, %eax                       # center_y - d
+    imul win_w(%rip), %eax
+    add -8(%rbp), %eax
+    add %edx, %eax                       # center_x + d
     shl $2, %rax
     add fb_ptr(%rip), %rax
     movl $COL_TEXT_PRI, (%rax)
@@ -2303,30 +2879,137 @@ draw_close_icon:
     leave
     ret
 
+# ------------------------------------------------------------------------------
+# calc_current_layout:
+# Computes dynamic keypad geometries (button width, height, stride, padding)
+# and display card size based on current win_w, win_h, and curr_mode.
+# ------------------------------------------------------------------------------
+calc_current_layout:
+    push %rbp
+    mov %rsp, %rbp
+
+    # Mode 0 (Basic): cols = 4, margin = 16, gap_x = 10
+    # Mode 1 (Adv):   cols = 6, margin = 11, gap_x = 10
+    # Mode 2 (Prog):  cols = 5, margin = 16, gap_x = 8
+    mov curr_mode(%rip), %eax
+    cmp $1, %eax
+    je .ly_adv
+    cmp $2, %eax
+    je .ly_prog
+
+    # Basic
+    mov $4, %r8d
+    mov $16, %r9d
+    mov $10, %r10d
+    jmp .ly_calc_x
+
+.ly_adv:
+    mov $6, %r8d
+    mov $11, %r9d
+    mov $10, %r10d
+    jmp .ly_calc_x
+
+.ly_prog:
+    mov $5, %r8d
+    mov $16, %r9d
+    mov $8, %r10d
+
+.ly_calc_x:
+    # avail_w = win_w - 2 * margin
+    mov win_w(%rip), %eax
+    mov %r9d, %ecx
+    shl $1, %ecx
+    sub %ecx, %eax                       # avail_w
+    mov %eax, %r11d                      # save avail_w
+
+    # total_gaps = (cols - 1) * gap_x
+    lea -1(%r8), %ecx
+    imul %r10d, %ecx
+
+    # btn_w = (avail_w - total_gaps) / cols
+    sub %ecx, %eax
+    xor %edx, %edx
+    div %r8d                             # %eax = btn_w
+    mov %eax, kp_btn_w(%rip)
+
+    # stride_x = btn_w + gap_x
+    add %r10d, %eax
+    mov %eax, kp_stride_x(%rip)
+
+    # used_w = cols * btn_w + (cols - 1) * gap_x
+    mov kp_btn_w(%rip), %eax
+    imul %r8d, %eax
+    add %ecx, %eax
+
+    # kp_x0 = margin + (avail_w - used_w) / 2
+    mov %r11d, %ecx
+    sub %eax, %ecx
+    sar $1, %ecx
+    add %r9d, %ecx
+    mov %ecx, kp_x0(%rip)
+
+    # Vertical geometry:
+    # If win_h >= 660: stride_y = 74, btn_h = 66
+    # Else: stride_y = (win_h - 210) / 6 (min 42), btn_h = stride_y - 8
+    mov win_h(%rip), %eax
+    cmp $660, %eax
+    jl .ly_vert_small
+    movl $74, kp_stride_y(%rip)
+    movl $66, kp_btn_h(%rip)
+    jmp .ly_calc_y0
+
+.ly_vert_small:
+    sub $210, %eax
+    xor %edx, %edx
+    mov $6, %ecx
+    div %ecx
+    cmp $42, %eax
+    jge .ly_sy_ok
+    mov $42, %eax
+.ly_sy_ok:
+    mov %eax, kp_stride_y(%rip)
+    sub $8, %eax
+    mov %eax, kp_btn_h(%rip)
+
+.ly_calc_y0:
+    # kp_y0 = win_h - (6 * stride_y) - 18
+    mov kp_stride_y(%rip), %eax
+    imul $6, %eax
+    add $18, %eax
+    mov win_h(%rip), %ecx
+    sub %eax, %ecx
+    mov %ecx, kp_y0(%rip)
+
+    # card_h = kp_y0 - 78
+    sub $78, %ecx
+    mov %ecx, card_h(%rip)
+
+    leave
+    ret
+
+# ------------------------------------------------------------------------------
 # render_ui:
-# Master compositor for all UI elements:
-#   1. Clears outer canvas to 0 (corners transparent).
-#   2. Renders window background card with 18px squircle corners.
-#   3. Renders HeaderBar: separator line, hamburger menu button, mode title, close button.
-#   4. Renders Inset Display Card: 14px squircle card with history, input or programmer bases.
-#   5. Renders active keypad grid (Basic, Scientific, or Programmer).
-#   6. Renders popover dropdown menu (if menu_open == 1).
+# Master compositor for all UI elements dynamically scaled to win_w and win_h.
 # ------------------------------------------------------------------------------
 render_ui:
     push %rbp
     mov %rsp, %rbp
 
+    # Compute current dynamic layout geometry
+    call calc_current_layout
+
     # 1. Fill entire canvas with window background color (#242424)
     mov fb_ptr(%rip), %rdi
     mov $COL_BG, %eax
-    mov $WIN_W * WIN_H, %ecx
+    mov win_w(%rip), %ecx
+    imul win_h(%rip), %ecx
     rep stosl
 
     # 2. Window background card with 16px rounded corners (matches X11 Shape)
     mov $0, %edi
     mov $0, %esi
-    mov $WIN_W, %edx
-    mov $WIN_H, %ecx
+    mov win_w(%rip), %edx
+    mov win_h(%rip), %ecx
     mov $COL_BG, %r8d
     mov $0x383838, %r9d                  # Subtle outer border
     sub $8, %rsp
@@ -2337,7 +3020,7 @@ render_ui:
     # 3. HeaderBar Separator Line at y=50
     mov $0, %edi
     mov $50, %esi
-    mov $WIN_W, %edx
+    mov win_w(%rip), %edx
     mov $1, %ecx
     mov $COL_SEP, %r8d
     call draw_rect
@@ -2376,30 +3059,37 @@ render_ui:
     mov $COL_TEXT_PRI, %r8d
     call draw_rect
 
-    # 5. HeaderBar Mode Title (exact pixel centering for 420px window)
+    # 5. HeaderBar Mode Title (dynamically centered horizontally)
     mov curr_mode(%rip), %eax
     cmp $1, %eax
     je .t_adv
     cmp $2, %eax
     je .t_prog
     lea str_basic_title(%rip), %rdx
-    mov $146, %edi                       # (420 - 128) / 2 = 146
+    mov win_w(%rip), %edi
+    sub $128, %edi                       # 16 chars * 8px = 128px
+    shr $1, %edi
     jmp .t_draw
 .t_adv:
     lea str_adv_title(%rip), %rdx
-    mov $126, %edi                       # (420 - 168) / 2 = 126
+    mov win_w(%rip), %edi
+    sub $168, %edi                       # 21 chars * 8px = 168px
+    shr $1, %edi
     jmp .t_draw
 .t_prog:
     lea str_prog_title(%rip), %rdx
-    mov $126, %edi                       # (420 - 168) / 2 = 126
+    mov win_w(%rip), %edi
+    sub $168, %edi                       # 21 chars * 8px = 168px
+    shr $1, %edi
 .t_draw:
     mov $17, %esi
     mov $COL_TEXT_PRI, %r8d
     mov $1, %r9d
     call draw_string
 
-    # 5. History Button (x=328, y=8, w=36, h=34, r=10)
-    mov $328, %edi
+    # 5. History Button (x = win_w - 92, y=8, w=36, h=34, r=10)
+    mov win_w(%rip), %edi
+    sub $92, %edi
     mov $8, %esi
     mov $36, %edx
     mov $34, %ecx
@@ -2414,11 +3104,15 @@ render_ui:
     call draw_squircle
     add $8, %rsp
 
-    # Clock icon inside history button
+    # Clock icon inside history button (center = win_w - 74, y=25)
+    mov win_w(%rip), %edi
+    sub $74, %edi
+    mov $25, %esi
     call draw_clock_icon
 
-    # 6. Window Close Button (x=372, y=8, w=36, h=34, r=17 circle)
-    mov $372, %edi
+    # 6. Window Close Button (x = win_w - 48, y=8, w=36, h=34, r=17 circle)
+    mov win_w(%rip), %edi
+    sub $48, %edi
     mov $8, %esi
     mov $36, %edx
     mov $34, %ecx
@@ -2429,14 +3123,18 @@ render_ui:
     call draw_squircle
     add $8, %rsp
 
-    # Draw bold diagonal cross inside close button
+    # Draw bold diagonal cross inside close button (center = win_w - 30, y=25)
+    mov win_w(%rip), %edi
+    sub $30, %edi
+    mov $25, %esi
     call draw_close_icon
 
-    # 7. Inset Display Card (x=16, y=62, w=388, h=140, r=14)
+    # 7. Inset Display Card (x=16, y=62, w = win_w - 32, h = card_h, r=14)
     mov $16, %edi
     mov $62, %esi
-    mov $388, %edx
-    mov $140, %ecx
+    mov win_w(%rip), %edx
+    sub $32, %edx
+    mov card_h(%rip), %ecx
     mov $COL_CARD_BG, %r8d
     mov $COL_CARD_BORDER, %r9d
     sub $8, %rsp
@@ -2467,7 +3165,7 @@ render_ui:
     mov $1, %r9d
     call draw_string
 
-    # Main active input string with scale 3 font (right-aligned)
+    # Main active input string with scale 3 font (right-aligned, bottom-anchored)
     lea disp_buf(%rip), %rdx
     xor %rcx, %rcx
 .len_loop:
@@ -2476,16 +3174,19 @@ render_ui:
     inc %rcx
     jmp .len_loop
 .len_done:
-    cmp $14, %rcx
+    cmp $14, %ecx
     jg .scale2_disp
     imul $24, %ecx, %eax                 # Width = len * 24 (scale 3)
-    mov $384, %edi
+    mov win_w(%rip), %edi
+    sub $36, %edi
     sub %eax, %edi
     cmp $32, %edi
     jge .x3_ok
     mov $32, %edi
 .x3_ok:
-    mov $132, %esi
+    mov $62, %esi
+    add card_h(%rip), %esi
+    sub $70, %esi                        # Bottom-anchored inside card
     lea disp_buf(%rip), %rdx
     mov $COL_TEXT_PRI, %r8d
     mov $3, %r9d                         # Scale 3!
@@ -2494,13 +3195,16 @@ render_ui:
 
 .scale2_disp:
     imul $16, %ecx, %eax                 # Width = len * 16 (scale 2 fallback)
-    mov $384, %edi
+    mov win_w(%rip), %edi
+    sub $36, %edi
     sub %eax, %edi
     cmp $32, %edi
     jge .x2_ok
     mov $32, %edi
 .x2_ok:
-    mov $140, %esi
+    mov $62, %esi
+    add card_h(%rip), %esi
+    sub $62, %esi                        # Bottom-anchored inside card
     lea disp_buf(%rip), %rdx
     mov $COL_TEXT_PRI, %r8d
     mov $2, %r9d                         # Scale 2
@@ -2671,13 +3375,15 @@ render_basic_keys:
     mov %eax, %r13d                      # %r13d = row
     mov %edx, %r14d                      # %r14d = col
 
-    # Coordinates: x = 17 + col * 99, y = 218 + row * 74
-    imul $99, %r14d, %edi
-    add $17, %edi
-    imul $74, %r13d, %esi
-    add $218, %esi
-    mov $89, %edx                        # Button width = 89
-    mov $66, %ecx                        # Button height = 66
+    # Coordinates: x = kp_x0 + col * kp_stride_x, y = kp_y0 + row * kp_stride_y
+    mov %r14d, %edi
+    imul kp_stride_x(%rip), %edi
+    add kp_x0(%rip), %edi
+    mov %r13d, %esi
+    imul kp_stride_y(%rip), %esi
+    add kp_y0(%rip), %esi
+    mov kp_btn_w(%rip), %edx
+    mov kp_btn_h(%rip), %ecx
 
     mov $COL_BTN_IDLE, %r8d
     mov $COL_BTN_BORDER, %r9d
@@ -2715,11 +3421,17 @@ render_basic_keys:
     cmp $6, %r12d
     je .bk_lbl_sqr
 
-    # Render centered glyph at 2x scale (+36, +17)
+    # Render dynamically centered glyph at 2x scale
     lea basic_key_labels(%rip), %rax
     movzbq (%rax, %r12), %rdx
-    lea 36(%rdi), %edi
-    lea 17(%rsi), %esi
+    mov kp_btn_w(%rip), %eax
+    sub $16, %eax
+    shr $1, %eax
+    add %eax, %edi
+    mov kp_btn_h(%rip), %eax
+    sub $32, %eax
+    shr $1, %eax
+    add %eax, %esi
     mov $COL_TEXT_PRI, %r8d
     cmp $23, %r12d
     jne .bk_draw_g
@@ -2730,8 +3442,14 @@ render_basic_keys:
     jmp .bk_next
 
 .bk_lbl_sqr:
-    lea 32(%rdi), %edi
-    lea 25(%rsi), %esi
+    mov kp_btn_w(%rip), %eax
+    sub $24, %eax
+    shr $1, %eax
+    add %eax, %edi
+    mov kp_btn_h(%rip), %eax
+    sub $16, %eax
+    shr $1, %eax
+    add %eax, %esi
     lea str_lbl_sqr(%rip), %rdx
     mov $COL_TEXT_PRI, %r8d
     mov $1, %r9d
@@ -2764,13 +3482,14 @@ render_adv_keys:
     mov %eax, %r13d                      # %r13d = row
     mov %edx, %r14d                      # %r14d = col
 
-    # Coordinates: x = 11 + col * 68, y = 218 + row * 74
-    imul $68, %r14d, %edi
-    add $11, %edi
-    imul $74, %r13d, %esi
-    add $218, %esi
-    mov $58, %edx                        # Button width = 58
-    mov $66, %ecx                        # Button height = 66
+    mov %r14d, %edi
+    imul kp_stride_x(%rip), %edi
+    add kp_x0(%rip), %edi
+    mov %r13d, %esi
+    imul kp_stride_y(%rip), %esi
+    add kp_y0(%rip), %esi
+    mov kp_btn_w(%rip), %edx
+    mov kp_btn_h(%rip), %ecx
 
     mov $COL_BTN_IDLE, %r8d
     mov $COL_BTN_BORDER, %r9d
@@ -2818,11 +3537,17 @@ render_adv_keys:
     cmp $30, %r12d; je .ak_lbl_fact
     cmp $31, %r12d; je .ak_lbl_10x
 
-    # Single-character glyph at 2x scale (+21, +17)
+    # Single-character glyph dynamically centered at 2x scale
     lea adv_key_types(%rip), %rax
     movzbq (%rax, %r12), %rbx
-    lea 21(%rdi), %edi
-    lea 17(%rsi), %esi
+    mov kp_btn_w(%rip), %eax
+    sub $16, %eax
+    shr $1, %eax
+    add %eax, %edi
+    mov kp_btn_h(%rip), %eax
+    sub $32, %eax
+    shr $1, %eax
+    add %eax, %esi
     mov %ebx, %edx
     mov $COL_TEXT_PRI, %r8d
     cmp $35, %r12d
@@ -2856,8 +3581,14 @@ render_adv_keys:
     jmp .ak_draw_3
 
 .ak_draw_3:
-    lea 17(%rdi), %edi                   # 3 chars at scale 1: (58 - 24)/2 = 17
-    lea 25(%rsi), %esi                   # (66 - 16)/2 = 25
+    mov kp_btn_w(%rip), %eax
+    sub $24, %eax
+    shr $1, %eax
+    add %eax, %edi
+    mov kp_btn_h(%rip), %eax
+    sub $16, %eax
+    shr $1, %eax
+    add %eax, %esi
     mov $COL_TEXT_PRI, %r8d
     mov $1, %r9d
     call draw_string
@@ -2869,8 +3600,14 @@ render_adv_keys:
 .ak_lbl_fact:
     lea str_lbl_fact(%rip), %rdx
 .ak_draw_2:
-    lea 21(%rdi), %edi                   # 2 chars at scale 1: (58 - 16)/2 = 21
-    lea 25(%rsi), %esi
+    mov kp_btn_w(%rip), %eax
+    sub $16, %eax
+    shr $1, %eax
+    add %eax, %edi
+    mov kp_btn_h(%rip), %eax
+    sub $16, %eax
+    shr $1, %eax
+    add %eax, %esi
     mov $COL_TEXT_PRI, %r8d
     mov $1, %r9d
     call draw_string
@@ -2878,8 +3615,14 @@ render_adv_keys:
 
 .ak_lbl_10x:
     lea str_lbl_10x(%rip), %rdx
-    lea 13(%rdi), %edi                   # 4 chars at scale 1: (58 - 32)/2 = 13
-    lea 25(%rsi), %esi
+    mov kp_btn_w(%rip), %eax
+    sub $32, %eax
+    shr $1, %eax
+    add %eax, %edi
+    mov kp_btn_h(%rip), %eax
+    sub $16, %eax
+    shr $1, %eax
+    add %eax, %esi
     mov $COL_TEXT_PRI, %r8d
     mov $1, %r9d
     call draw_string
@@ -2892,10 +3635,6 @@ render_adv_keys:
     leave
     ret
 
-# ------------------------------------------------------------------------------
-# render_prog_keys:
-# Renders 5 columns x 6 rows keypad buttons for Programmer Mode.
-# Button geometry: width = 71px, height = 66px, radius = 12px.
 # ------------------------------------------------------------------------------
 render_prog_keys:
     push %rbp
@@ -2913,12 +3652,14 @@ render_prog_keys:
     mov %eax, %r13d
     mov %edx, %r14d
 
-    imul $79, %r14d, %edi
-    add $16, %edi
-    imul $74, %r13d, %esi
-    add $216, %esi
-    mov $71, %edx
-    mov $66, %ecx
+    mov %r14d, %edi
+    imul kp_stride_x(%rip), %edi
+    add kp_x0(%rip), %edi
+    mov %r13d, %esi
+    imul kp_stride_y(%rip), %esi
+    add kp_y0(%rip), %esi
+    mov kp_btn_w(%rip), %edx
+    mov kp_btn_h(%rip), %ecx
 
     mov $COL_BTN_IDLE, %r8d
     mov $COL_BTN_BORDER, %r9d
@@ -2960,11 +3701,17 @@ render_prog_keys:
     cmp $6, %r12d
     je .pk_lbl_shr
 
-    # Single-character glyph at 2x scale (+27, +17)
+    # Single-character glyph at 2x scale dynamically centered
     lea prog_key_types(%rip), %rax
     movzbq (%rax, %r12), %rbx
-    lea 27(%rdi), %edi
-    lea 17(%rsi), %esi
+    mov kp_btn_w(%rip), %eax
+    sub $16, %eax
+    shr $1, %eax
+    add %eax, %edi
+    mov kp_btn_h(%rip), %eax
+    sub $32, %eax
+    shr $1, %eax
+    add %eax, %esi
     mov %ebx, %edx
     mov $COL_TEXT_PRI, %r8d
     cmp $27, %r12d
@@ -2981,8 +3728,14 @@ render_prog_keys:
 .pk_lbl_shr:
     lea str_lbl_shr(%rip), %rdx
 .pk_draw_2:
-    lea 19(%rdi), %edi                   # 2 chars at scale 2: (71 - 32)/2 = 19
-    lea 17(%rsi), %esi
+    mov kp_btn_w(%rip), %eax
+    sub $32, %eax
+    shr $1, %eax
+    add %eax, %edi
+    mov kp_btn_h(%rip), %eax
+    sub $32, %eax
+    shr $1, %eax
+    add %eax, %esi
     mov $COL_TEXT_PRI, %r8d
     mov $2, %r9d
     call draw_string
@@ -2995,7 +3748,6 @@ render_prog_keys:
     leave
     ret
 
-# ------------------------------------------------------------------------------
 # render_popover:
 # Renders the dropdown popover menu card for mode switching and history clearing.
 # Card geometry: x=12, y=52, w=230, h=176, radius=14px.
@@ -3263,16 +4015,21 @@ clear_history:
 
 # ------------------------------------------------------------------------------
 # render_history_popover:
-# Renders the modern Libadwaita History Popover card.
-# Card: x=44, y=52, w=364, h=310, radius=14px.
+# Renders the modern Libadwaita History Popover card, right-anchored.
+# Card: x = win_w - 376, y = 52, w = 364, h = 310, radius = 14px.
 # ------------------------------------------------------------------------------
 render_history_popover:
     push %rbp
     mov %rsp, %rbp
     sub $32, %rsp
 
-    # Card background (x=44, y=52, w=364, h=310, r=14)
-    mov $44, %edi
+    # Calculate card x = win_w - 376
+    mov win_w(%rip), %edi
+    sub $376, %edi
+    mov %edi, -20(%rbp)                  # -20(%rbp) = popover_x
+
+    # Card background (x = popover_x, y=52, w=364, h=310, r=14)
+    mov %edi, %edi
     mov $52, %esi
     mov $364, %edx
     mov $310, %ecx
@@ -3283,16 +4040,18 @@ render_history_popover:
     call draw_squircle
     add $8, %rsp
 
-    # Header Title at x=64, y=66
-    mov $64, %edi
+    # Header Title at popover_x + 20, y=66
+    mov -20(%rbp), %edi
+    add $20, %edi
     mov $66, %esi
     lea str_hist_title(%rip), %rdx
     mov $COL_TEXT_PRI, %r8d
     mov $1, %r9d
     call draw_string
 
-    # Header Separator at y=88
-    mov $56, %edi
+    # Header Separator at popover_x + 12, y=88
+    mov -20(%rbp), %edi
+    add $12, %edi
     mov $88, %esi
     mov $340, %edx
     mov $1, %ecx
@@ -3304,7 +4063,8 @@ render_history_popover:
     test %eax, %eax
     jnz .rhp_has_items
 
-    mov $164, %edi
+    mov -20(%rbp), %edi
+    add $120, %edi
     mov $160, %esi
     lea str_hist_empty(%rip), %rdx
     mov $COL_TEXT_SEC, %r8d
@@ -3329,7 +4089,8 @@ render_history_popover:
     # Hover check
     cmp history_hover(%rip), %r12d
     jne .rhp_no_hov
-    mov $52, %edi
+    mov -20(%rbp), %edi
+    add $8, %edi
     mov %r13d, %esi
     mov $348, %edx
     mov $38, %ecx
@@ -3342,7 +4103,8 @@ render_history_popover:
 .rhp_no_hov:
 
     # Expression at item_y + 4 (scale 1, secondary color)
-    mov $64, %edi
+    mov -20(%rbp), %edi
+    add $20, %edi
     lea 4(%r13), %esi
     mov %r12d, %eax
     shl $6, %rax
@@ -3353,7 +4115,8 @@ render_history_popover:
     call draw_string
 
     # Result at item_y + 20 (scale 1, primary text)
-    mov $64, %edi
+    mov -20(%rbp), %edi
+    add $20, %edi
     lea 20(%r13), %esi
     mov %r12d, %eax
     shl $6, %rax
@@ -3368,7 +4131,8 @@ render_history_popover:
 
 .rhp_bottom:
     # Separator line at y=268
-    mov $56, %edi
+    mov -20(%rbp), %edi
+    add $12, %edi
     mov $268, %esi
     mov $340, %edx
     mov $1, %ecx
@@ -3378,7 +4142,8 @@ render_history_popover:
     # Clear All History button at y=274
     cmpl $10, history_hover(%rip)
     jne .rhp_no_clrhov
-    mov $52, %edi
+    mov -20(%rbp), %edi
+    add $8, %edi
     mov $274, %esi
     mov $348, %edx
     mov $32, %ecx
@@ -3390,7 +4155,8 @@ render_history_popover:
     add $8, %rsp
 .rhp_no_clrhov:
 
-    mov $150, %edi
+    mov -20(%rbp), %edi
+    add $106, %edi
     mov $282, %esi
     lea str_hist_clear(%rip), %rdx
     mov $COL_DEST, %r8d
@@ -3405,15 +4171,6 @@ render_history_popover:
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
-# handle_x11_event:
-# Decodes 32-byte X11 event packets from ev_packet:
-#   Opcode 12 = Expose: Marks display dirty for repaint.
-#   Opcode 6  = MotionNotify: Tracks hover states for popover items.
-#   Opcode 4  = ButtonPress: Handles mouse clicks on buttons, headerbar, popovers.
-#   Opcode 5  = ButtonRelease: Resets active button pressed state.
-#   Opcode 2  = KeyPress: Translates hardware keycodes into calculator actions.
-#   Opcode 33 = ClientMessage: Detects WM_DELETE_WINDOW and triggers clean exit.
-# ------------------------------------------------------------------------------
 handle_x11_event:
     push %rbp
     mov %rsp, %rbp
@@ -3421,6 +4178,8 @@ handle_x11_event:
     movzbq ev_packet(%rip), %rax
     and $0x7F, %rax                      # Mask out synthetic send_event bit (0x80)
 
+    cmp $22, %rax                        # ConfigureNotify (22 = 0x16)
+    je .ev_configure
     cmp $12, %rax
     je .ev_expose
     cmp $6, %rax
@@ -3435,23 +4194,75 @@ handle_x11_event:
     je .ev_cmsg
     jmp .h_done
 
+.ev_configure:
+    # ConfigureNotify: offset 20 = width (CARD16), offset 22 = height (CARD16)
+    movzwl ev_packet+20(%rip), %eax     # new width
+    movzwl ev_packet+22(%rip), %edx     # new height
+
+    # Clamp width
+    cmp $MIN_WIN_W, %eax
+    jge .cn_w_min
+    mov $MIN_WIN_W, %eax
+.cn_w_min:
+    cmp $MAX_WIN_W, %eax
+    jle .cn_w_max
+    mov $MAX_WIN_W, %eax
+.cn_w_max:
+
+    # Clamp height
+    cmp $MIN_WIN_H, %edx
+    jge .cn_h_min
+    mov $MIN_WIN_H, %edx
+.cn_h_min:
+    cmp $MAX_WIN_H, %edx
+    jle .cn_h_max
+    mov $MAX_WIN_H, %edx
+.cn_h_max:
+
+    # Check if geometry actually changed
+    cmp win_w(%rip), %eax
+    jne .cn_changed
+    cmp win_h(%rip), %edx
+    je .h_done
+.cn_changed:
+    mov %eax, win_w(%rip)
+    mov %edx, win_h(%rip)
+    call x11_set_window_shape
+    movl $1, dirty(%rip)
+    jmp .h_done
+
 .ev_expose:
     movl $1, dirty(%rip)                 # Flag window for repaint
     jmp .h_done
 
 .ev_motion:
-    # Mouse pointer motion: coordinates at offsets 24 (x) and 26 (y)
     movswl ev_packet+24(%rip), %ecx
     movswl ev_packet+26(%rip), %edx
+    call ui_handle_motion
+    jmp .h_done
 
-    # 1. History popover motion tracking
+ui_handle_motion:
+    push %rbp
+    mov %rsp, %rbp
+    mov %ecx, ptr_x(%rip)
+    mov %edx, ptr_y(%rip)
+
+    # Update resize cursor depending on mouse position near edges
+    call x11_update_motion_cursor
+    mov ptr_x(%rip), %ecx
+    mov ptr_y(%rip), %edx
+
+    # 1. History popover motion tracking (right-anchored at win_w - 376)
     mov history_open(%rip), %eax
     test %eax, %eax
     jz .chk_menu_motion
 
-    cmp $44, %ecx
+    mov win_w(%rip), %eax
+    sub $376, %eax
+    cmp %eax, %ecx
     jl .no_h_hov
-    cmp $408, %ecx
+    add $364, %eax
+    cmp %eax, %ecx
     jg .no_h_hov
     cmp $94, %edx
     jl .chk_h_clr_hov
@@ -3465,7 +4276,7 @@ handle_x11_event:
     div %esi
     mov %eax, history_hover(%rip)
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .chk_h_clr_hov:
     cmp $268, %edx
@@ -3474,12 +4285,12 @@ handle_x11_event:
     jg .no_h_hov
     movl $10, history_hover(%rip)
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .no_h_hov:
     movl $-1, history_hover(%rip)
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .chk_menu_motion:
     mov menu_open(%rip), %eax
@@ -3504,13 +4315,13 @@ handle_x11_event:
     div %esi
     mov %eax, hover_menu(%rip)
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 .no_m_hov:
     movl $-1, hover_menu(%rip)
 
 .chk_btn_hov:
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .ev_bpress:
     # ButtonPress: only process primary mouse button (Button 1)
@@ -3520,16 +4331,110 @@ handle_x11_event:
 
     movswl ev_packet+24(%rip), %ecx      # %ecx = click x
     movswl ev_packet+26(%rip), %edx      # %edx = click y
+    call ui_handle_bpress
+    jmp .ui_ret
 
+ui_handle_bpress:
+    push %rbp
+    mov %rsp, %rbp
+    mov %ecx, ptr_x(%rip)
+    mov %edx, ptr_y(%rip)
+
+    # Interactive Window Resizing Gestures (12px borders, 20px corners)
+    # Directions: 0=TopLeft, 1=Top, 2=TopRight, 3=Right, 4=BottomRight, 5=Bottom, 6=BottomLeft, 7=Left
+    cmp $20, %ecx
+    jge .not_left_corner
+    # x < 20
+    cmp $20, %edx
+    jl .res_top_left
+    mov win_h(%rip), %eax
+    sub $20, %eax
+    cmp %eax, %edx
+    jge .res_bottom_left
+    cmp $12, %ecx
+    jl .res_left
+    jmp .chk_popovers
+
+.res_top_left:
+    mov $0, %edi
+    call start_resize
+    jmp .ui_ret
+
+.res_bottom_left:
+    mov $6, %edi
+    call start_resize
+    jmp .ui_ret
+
+.res_left:
+    mov $7, %edi
+    call start_resize
+    jmp .ui_ret
+
+.not_left_corner:
+    mov win_w(%rip), %eax
+    sub $20, %eax
+    cmp %eax, %ecx
+    jl .not_right_corner
+    # x >= win_w - 20
+    cmp $20, %edx
+    jl .res_top_right
+    mov win_h(%rip), %eax
+    sub $20, %eax
+    cmp %eax, %edx
+    jge .res_bottom_right
+    mov win_w(%rip), %eax
+    sub $12, %eax
+    cmp %eax, %ecx
+    jge .res_right
+    jmp .chk_popovers
+
+.res_top_right:
+    mov $2, %edi
+    call start_resize
+    jmp .ui_ret
+
+.res_bottom_right:
+    mov $4, %edi
+    call start_resize
+    jmp .ui_ret
+
+.res_right:
+    mov $3, %edi
+    call start_resize
+    jmp .ui_ret
+
+.not_right_corner:
+    cmp $8, %edx
+    jl .res_top
+    mov win_h(%rip), %eax
+    sub $12, %eax
+    cmp %eax, %edx
+    jge .res_bottom
+    jmp .chk_popovers
+
+.res_top:
+    mov $1, %edi
+    call start_resize
+    jmp .ui_ret
+
+.res_bottom:
+    mov $5, %edi
+    call start_resize
+    jmp .ui_ret
+
+.chk_popovers:
     # 1. History Popover open check
     mov history_open(%rip), %eax
     test %eax, %eax
     jz .check_menu_open
 
-    # Check click inside history popover card (x: 44..408, y: 52..362)
-    cmp $44, %ecx
+    # Check click inside history popover card (x: win_w-376..win_w-12, y: 52..362)
+    mov win_w(%rip), %eax
+    sub $376, %eax
+    cmp %eax, %ecx
     jl .close_hist_pop
-    cmp $408, %ecx
+    add $364, %eax
+    cmp %eax, %ecx
     jg .close_hist_pop
     cmp $52, %edx
     jl .close_hist_pop
@@ -3584,7 +4489,7 @@ handle_x11_event:
 .close_hist_pop:
     movl $0, history_open(%rip)
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .check_menu_open:
     # 2. Hamburger Popover open check: if menu is open, clicks either select an item or dismiss
@@ -3633,7 +4538,7 @@ handle_x11_event:
 .close_pop:
     movl $0, menu_open(%rip)             # Dismiss popover
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .check_header_click:
     # HeaderBar region: y < 50
@@ -3652,13 +4557,16 @@ handle_x11_event:
     movl $0, history_open(%rip)
     xorl $1, menu_open(%rip)             # Toggle popover menu
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .chk_hist_btn:
-    # History button check: x: 328..364, y: 8..42
-    cmp $328, %ecx
+    # History button check: x: win_w - 92 .. win_w - 56, y: 8..42
+    mov win_w(%rip), %eax
+    sub $92, %eax
+    cmp %eax, %ecx
     jl .chk_close
-    cmp $364, %ecx
+    add $36, %eax
+    cmp %eax, %ecx
     jg .chk_close
     cmp $8, %edx
     jl .chk_close
@@ -3667,13 +4575,16 @@ handle_x11_event:
     movl $0, menu_open(%rip)
     xorl $1, history_open(%rip)          # Toggle history popover
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .chk_close:
-    # Close button check: x: 372..408, y: 8..42
-    cmp $372, %ecx
+    # Close button check: x: win_w - 48 .. win_w - 12, y: 8..42
+    mov win_w(%rip), %eax
+    sub $48, %eax
+    cmp %eax, %ecx
     jl .header_drag
-    cmp $408, %ecx
+    add $36, %eax
+    cmp %eax, %ecx
     jg .header_drag
     cmp $8, %edx
     jl .header_drag
@@ -3683,8 +4594,8 @@ handle_x11_event:
 
 .header_drag:
     # Titlebar drag region: start interactive window move
-    call x11_start_drag
-    jmp .h_done
+    call start_drag
+    jmp .ui_ret
 
 .check_keypad_click:
     # Check click on History Expression row in Display Card (y: 62..96)
@@ -3695,7 +4606,7 @@ handle_x11_event:
     movl $0, menu_open(%rip)
     movl $1, history_open(%rip)          # Open history popover on history row click!
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .chk_prog_bases:
     # In Programmer Mode, check clicks on the 4 base rows inside the display card
@@ -3725,12 +4636,13 @@ handle_x11_event:
     call format_current_base             # Reformat disp_buf into newly selected base
     call update_prog_readouts            # Refresh all 4 base readouts
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .chk_kp_y:
-    # Keypad grid begins at y >= 216
-    cmp $216, %edx
-    jl .h_done
+    # Keypad grid begins at y >= kp_y0
+    mov kp_y0(%rip), %eax
+    cmp %eax, %edx
+    jl .ui_ret
     mov curr_mode(%rip), %eax
     cmp $1, %eax
     je .click_adv
@@ -3738,26 +4650,26 @@ handle_x11_event:
     je .click_prog
 
     # --- Basic Keypad Click Hit-Testing ---
-    # col = (x - 17) / 99 (valid cols: 0..3)
+    # col = (x - kp_x0) / kp_stride_x (valid cols: 0..3)
     mov %ecx, %eax
-    sub $17, %eax
-    js .h_done
+    sub kp_x0(%rip), %eax
+    js .ui_ret
     xor %edx, %edx
-    mov $99, %esi
+    mov kp_stride_x(%rip), %esi
     div %esi
     cmp $4, %eax
-    jge .h_done
+    jge .ui_ret
     mov %eax, %r14d
 
-    # row = (y - 218) / 74 (valid rows: 0..5)
-    movswl ev_packet+26(%rip), %eax
-    sub $218, %eax
-    js .h_done
+    # row = (y - kp_y0) / kp_stride_y (valid rows: 0..5)
+    mov ptr_y(%rip), %eax
+    sub kp_y0(%rip), %eax
+    js .ui_ret
     xor %edx, %edx
-    mov $74, %esi
+    mov kp_stride_y(%rip), %esi
     div %esi
     cmp $6, %eax
-    jge .h_done
+    jge .ui_ret
     mov %eax, %r13d
 
     # key_index = row * 4 + col (0..23)
@@ -3765,30 +4677,30 @@ handle_x11_event:
     add %r14d, %eax
     call exec_basic_key
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .click_adv:
     # --- Scientific Keypad Click Hit-Testing ---
-    # col = (x - 11) / 68 (valid cols: 0..5)
+    # col = (x - kp_x0) / kp_stride_x (valid cols: 0..5)
     mov %ecx, %eax
-    sub $11, %eax
-    js .h_done
+    sub kp_x0(%rip), %eax
+    js .ui_ret
     xor %edx, %edx
-    mov $68, %esi
+    mov kp_stride_x(%rip), %esi
     div %esi
     cmp $6, %eax
-    jge .h_done
+    jge .ui_ret
     mov %eax, %r14d
 
-    # row = (y - 218) / 74 (valid rows: 0..5)
-    movswl ev_packet+26(%rip), %eax
-    sub $218, %eax
-    js .h_done
+    # row = (y - kp_y0) / kp_stride_y (valid rows: 0..5)
+    mov ptr_y(%rip), %eax
+    sub kp_y0(%rip), %eax
+    js .ui_ret
     xor %edx, %edx
-    mov $74, %esi
+    mov kp_stride_y(%rip), %esi
     div %esi
     cmp $6, %eax
-    jge .h_done
+    jge .ui_ret
     mov %eax, %r13d
 
     # key_index = row * 6 + col (0..35)
@@ -3796,30 +4708,30 @@ handle_x11_event:
     add %r14d, %eax
     call exec_adv_key
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .click_prog:
     # --- Programmer Keypad Click Hit-Testing ---
-    # col = (x - 16) / 79 (valid cols: 0..4)
+    # col = (x - kp_x0) / kp_stride_x (valid cols: 0..4)
     mov %ecx, %eax
-    sub $16, %eax
-    js .h_done
+    sub kp_x0(%rip), %eax
+    js .ui_ret
     xor %edx, %edx
-    mov $79, %esi
+    mov kp_stride_x(%rip), %esi
     div %esi
     cmp $5, %eax
-    jge .h_done
+    jge .ui_ret
     mov %eax, %r14d
 
-    # row = (y - 216) / 74 (valid rows: 0..5)
-    movswl ev_packet+26(%rip), %eax
-    sub $216, %eax
-    js .h_done
+    # row = (y - kp_y0) / kp_stride_y (valid rows: 0..5)
+    mov ptr_y(%rip), %eax
+    sub kp_y0(%rip), %eax
+    js .ui_ret
     xor %edx, %edx
-    mov $74, %esi
+    mov kp_stride_y(%rip), %esi
     div %esi
     cmp $6, %eax
-    jge .h_done
+    jge .ui_ret
     mov %eax, %r13d
 
     # key_index = row * 5 + col
@@ -3827,7 +4739,7 @@ handle_x11_event:
     add %r14d, %eax
     call exec_prog_key
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .ev_brelease:
     movl $-1, active_btn(%rip)
@@ -3835,8 +4747,17 @@ handle_x11_event:
     jmp .h_done
 
 .ev_key:
-    # KeyPress: Hardware keycode is at byte offset 1 in ev_packet
     movzbq ev_packet+1(%rip), %rax
+    call ui_handle_keycode
+    jmp .ui_ret
+
+.ui_ret:
+    leave
+    ret
+
+ui_handle_keycode:
+    push %rbp
+    mov %rsp, %rbp
     cmp $9, %rax                         # Escape (key 9) -> Clear
     je .k_clear
     cmp $54, %rax                        # 'c' key -> Clear (or 'C' in Hex)
@@ -3873,7 +4794,7 @@ handle_x11_event:
     add $'0', %al
     call append_disp_char
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .k_chk_zero:
     cmp $19, %rax                        # Keycode 19 = '0'
@@ -3881,7 +4802,7 @@ handle_x11_event:
     movb $'0', %al
     call append_disp_char
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .k_chk_sym:
     cmp $60, %rax                        # Keycode 60 = '.'
@@ -3922,40 +4843,40 @@ handle_x11_event:
     je .k_kp8
     cmp $81, %rax                        # Numpad '9'
     je .k_kp9
-    jmp .h_done
+    jmp .ui_ret
 
-.k_kp0: movb $'0', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_kp1: movb $'1', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_kp2: movb $'2', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_kp3: movb $'3', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_kp4: movb $'4', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_kp5: movb $'5', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_kp6: movb $'6', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_kp7: movb $'7', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_kp8: movb $'8', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_kp9: movb $'9', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
+.k_kp0: movb $'0', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_kp1: movb $'1', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_kp2: movb $'2', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_kp3: movb $'3', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_kp4: movb $'4', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_kp5: movb $'5', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_kp6: movb $'6', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_kp7: movb $'7', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_kp8: movb $'8', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_kp9: movb $'9', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
 
 .k_dot:
     movb $'.', %al
     call append_disp_char
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 .k_add:
     call op_add
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 .k_sub:
     call op_sub
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 .k_mul:
     call op_mul
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 .k_div:
     call op_div
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 .k_c_key:
     mov curr_mode(%rip), %edx
     cmp $2, %edx
@@ -3966,26 +4887,26 @@ handle_x11_event:
     movb $'C', %al
     call append_disp_char
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
-.k_hex_a: movb $'A', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_hex_b: movb $'B', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_hex_d: movb $'D', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_hex_e: movb $'E', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
-.k_hex_f: movb $'F', %al; call append_disp_char; movl $1, dirty(%rip); jmp .h_done
+.k_hex_a: movb $'A', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_hex_b: movb $'B', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_hex_d: movb $'D', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_hex_e: movb $'E', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
+.k_hex_f: movb $'F', %al; call append_disp_char; movl $1, dirty(%rip); jmp .ui_ret
 
 .k_clear:
     call clear_disp
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 .k_eval:
     call eval_expression
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 .k_bksp:
     call bksp_disp
     movl $1, dirty(%rip)
-    jmp .h_done
+    jmp .ui_ret
 
 .ev_cmsg:
     # ClientMessage: check if data.l[0] (offset 12) matches atom_wm_del
@@ -3995,5 +4916,1391 @@ handle_x11_event:
     jmp .h_done
 
 .h_done:
+    leave
+    ret
+
+# ------------------------------------------------------------------------------
+# parse_ascii_uint:
+# Parses an ASCII decimal string pointed by %rdi into an unsigned integer in %eax.
+# ------------------------------------------------------------------------------
+parse_ascii_uint:
+    xor %eax, %eax
+.pau_loop:
+    movzbq (%rdi), %rdx
+    test %dl, %dl
+    jz .pau_done
+    cmp $'0', %dl
+    jl .pau_done
+    cmp $'9', %dl
+    jg .pau_done
+    imul $10, %eax, %eax
+    sub $'0', %edx
+    add %edx, %eax
+    inc %rdi
+    jmp .pau_loop
+.pau_done:
+    ret
+
+# ------------------------------------------------------------------------------
+# append_dec_uint:
+# Formats %eax as decimal ASCII digits into memory at %rdi, advancing %rdi.
+# ------------------------------------------------------------------------------
+append_dec_uint:
+    push %rbx
+    push %rcx
+    push %rdx
+    sub $16, %rsp
+    mov %rsp, %rcx
+.adu_div:
+    xor %edx, %edx
+    mov $10, %ebx
+    div %ebx
+    add $'0', %dl
+    movb %dl, (%rcx)
+    inc %rcx
+    test %eax, %eax
+    jnz .adu_div
+.adu_rev:
+    dec %rcx
+    movb (%rcx), %al
+    movb %al, (%rdi)
+    inc %rdi
+    cmp %rsp, %rcx
+    jg .adu_rev
+    add $16, %rsp
+    pop %rdx
+    pop %rcx
+    pop %rbx
+    ret
+
+# ==============================================================================
+# Native Wayland Wire Protocol Driver (Zero libc, Direct Linux Syscalls)
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# find_env_var:
+# Searches envp for a prefix (%rdi, length %esi). Returns pointer after prefix
+# in %rax, or 0 if not found.
+# ------------------------------------------------------------------------------
+find_env_var:
+    push %rbx
+    mov initial_rsp(%rip), %rax
+    test %rax, %rax
+    jz .fev_none
+    mov (%rax), %rcx                     # argc
+    lea 16(%rax, %rcx, 8), %rbx          # %rbx = envp array
+    mov %rdi, %r8                        # target prefix
+    mov %esi, %r9d                       # prefix len
+.fev_loop:
+    mov (%rbx), %rdi
+    test %rdi, %rdi
+    jz .fev_none
+    mov %r8, %rsi
+    mov %r9d, %ecx
+    repe cmpsb
+    je .fev_found
+    add $8, %rbx
+    jmp .fev_loop
+.fev_found:
+    mov (%rbx), %rax
+    add %r9, %rax                        # advance past prefix
+    pop %rbx
+    ret
+.fev_none:
+    xor %rax, %rax
+    pop %rbx
+    ret
+
+# ------------------------------------------------------------------------------
+# streq:
+# Compares null-terminated strings %rdi and %rsi. Returns 1 if equal, 0 else.
+# ------------------------------------------------------------------------------
+streq:
+.sq_cmp:
+    movb (%rdi), %al
+    movb (%rsi), %cl
+    cmp %cl, %al
+    jne .sq_ne
+    test %al, %al
+    jz .sq_eq
+    inc %rdi
+    inc %rsi
+    jmp .sq_cmp
+.sq_eq:
+    mov $1, %eax
+    ret
+.sq_ne:
+    xor %eax, %eax
+    ret
+
+# ------------------------------------------------------------------------------
+# wl_alloc_id:
+# Returns next sequential Wayland client object ID in %eax.
+# ------------------------------------------------------------------------------
+wl_alloc_id:
+    mov wl_next_id(%rip), %eax
+    lea 1(%eax), %ecx
+    mov %ecx, wl_next_id(%rip)
+    ret
+
+# ------------------------------------------------------------------------------
+# wl_send_fd_msg:
+# Sends a Wayland wire message (%rdi = buf, %esi = len) with 1 fd (%edx = fd)
+# via SYS_SENDMSG + SCM_RIGHTS.
+# ------------------------------------------------------------------------------
+wl_send_fd_msg:
+    push %rbp
+    mov %rsp, %rbp
+    sub $128, %rsp
+
+    # struct iovec at 0(%rsp)
+    mov %rdi, 0(%rsp)
+    mov %esi, %eax
+    mov %rax, 8(%rsp)
+
+    # struct cmsghdr at 16(%rsp)
+    movq $20, 16(%rsp)                   # cmsg_len = 16 + 4 = 20
+    movl $1, 24(%rsp)                    # cmsg_level = SOL_SOCKET (1)
+    movl $1, 28(%rsp)                    # cmsg_type = SCM_RIGHTS (1)
+    movl %edx, 32(%rsp)                  # fd
+    movl $0, 36(%rsp)
+
+    # struct msghdr at 48(%rsp)
+    movq $0, 48(%rsp)                    # msg_name
+    movq $0, 56(%rsp)                    # msg_namelen + pad
+    mov %rsp, 64(%rsp)                   # msg_iov
+    movq $1, 72(%rsp)                    # msg_iovlen
+    lea 16(%rsp), %rax
+    mov %rax, 80(%rsp)                   # msg_control
+    movq $20, 88(%rsp)                   # msg_controllen
+    movq $0, 96(%rsp)                    # msg_flags + pad
+
+    mov $SYS_SENDMSG, %rax
+    mov sock_fd(%rip), %rdi
+    lea 48(%rsp), %rsi
+    xor %rdx, %rdx
+    syscall
+
+    leave
+    ret
+
+# ------------------------------------------------------------------------------
+# wl_try_connect:
+# Checks WAYLAND_DISPLAY / XDG_RUNTIME_DIR and connects to Wayland socket.
+# Returns 1 on success (sets is_wayland = 1, sock_fd), 0 on failure/unavailable.
+# ------------------------------------------------------------------------------
+wl_try_connect:
+    push %rbp
+    mov %rsp, %rbp
+    push %r12
+    push %r13
+
+    lea str_wl_disp_env(%rip), %rdi
+    mov $16, %esi
+    call find_env_var
+    test %rax, %rax
+    jz .wtc_fail
+    cmpb $0, (%rax)
+    je .wtc_fail
+    mov %rax, %r12                       # %r12 = $WAYLAND_DISPLAY
+
+    # Zero out sock_addr (128 bytes)
+    lea sock_addr(%rip), %rdi
+    xor %eax, %eax
+    mov $32, %ecx
+    rep stosl
+
+    lea sock_addr(%rip), %rdi
+    movw $1, (%rdi)                      # sun_family = AF_UNIX (1)
+    lea 2(%rdi), %rdi                    # %rdi = sun_path
+
+    # If WAYLAND_DISPLAY starts with '/', use directly; else join $XDG_RUNTIME_DIR / $WAYLAND_DISPLAY
+    cmpb $'/', (%r12)
+    je .wtc_copy_disp
+
+    push %rdi
+    lea str_xdg_run_env(%rip), %rdi
+    mov $16, %esi
+    call find_env_var
+    pop %rdi
+    test %rax, %rax
+    jz .wtc_fail
+    cmpb $0, (%rax)
+    je .wtc_fail
+    mov %rax, %r13                       # %r13 = $XDG_RUNTIME_DIR
+
+    xor %ecx, %ecx                       # path len guard (< 106)
+.wtc_cp_xdg:
+    movb (%r13), %al
+    test %al, %al
+    jz .wtc_slash
+    cmp $100, %ecx
+    jge .wtc_fail
+    movb %al, (%rdi)
+    inc %r13
+    inc %rdi
+    inc %ecx
+    jmp .wtc_cp_xdg
+
+.wtc_slash:
+    movb $'/', (%rdi)
+    inc %rdi
+    inc %ecx
+
+.wtc_copy_disp:
+    xor %ecx, %ecx
+.wtc_cp_d:
+    movb (%r12), %al
+    test %al, %al
+    jz .wtc_path_done
+    cmp $90, %ecx
+    jge .wtc_fail
+    movb %al, (%rdi)
+    inc %r12
+    inc %rdi
+    inc %ecx
+    jmp .wtc_cp_d
+
+.wtc_path_done:
+    movb $0, (%rdi)
+
+    mov $SYS_SOCKET, %rax
+    mov $1, %rdi                         # AF_UNIX
+    mov $1, %rsi                         # SOCK_STREAM
+    xor %rdx, %rdx
+    syscall
+    cmp $0, %rax
+    jl .wtc_fail
+    mov %rax, sock_fd(%rip)
+
+    mov $SYS_CONNECT, %rax
+    mov sock_fd(%rip), %rdi
+    lea sock_addr(%rip), %rsi
+    mov $110, %rdx
+    syscall
+    cmp $0, %rax
+    jl .wtc_close_fail
+
+    movl $1, is_wayland(%rip)
+    mov $1, %rax
+    pop %r13
+    pop %r12
+    leave
+    ret
+
+.wtc_close_fail:
+    mov $SYS_CLOSE, %rax
+    mov sock_fd(%rip), %rdi
+    syscall
+.wtc_fail:
+    xor %rax, %rax
+    pop %r13
+    pop %r12
+    leave
+    ret
+
+# ------------------------------------------------------------------------------
+# wl_bind_global:
+# Sends wl_registry::bind(name=%edi, iface=%rsi, version=%edx, new_id).
+# Returns allocated new_id in %eax.
+# ------------------------------------------------------------------------------
+wl_bind_global:
+    push %rbp
+    mov %rsp, %rbp
+    push %r12
+    push %r13
+    push %r14
+    push %rbx
+    sub $96, %rsp
+
+    mov %edi, %r12d                      # name
+    mov %rsi, %r13                       # iface_str
+    mov %edx, %r14d                      # version
+
+    # Compute strlen(iface_str) + 1
+    xor %ecx, %ecx
+.wbg_len:
+    cmpb $0, (%r13, %rcx)
+    je .wbg_len_done
+    inc %ecx
+    jmp .wbg_len
+.wbg_len_done:
+    inc %ecx                             # str_len including NUL
+    mov %ecx, %ebx                       # %ebx = str_len
+    lea 3(%rbx), %r8d
+    and $-4, %r8d                        # %r8d = padded_len
+
+    # Zero stack buffer
+    mov %rsp, %rdi
+    xor %eax, %eax
+    push %rcx
+    mov $20, %ecx
+    rep stosl
+    pop %rcx
+
+    lea 24(%r8), %r9d                   # total message size
+    movl $2, 0(%rsp)                     # obj = wl_registry (2)
+    mov %r9d, %eax
+    shl $16, %eax                        # opcode = 0 (bind)
+    mov %eax, 4(%rsp)
+    mov %r12d, 8(%rsp)                   # name
+    mov %ebx, 12(%rsp)                   # str_len
+
+    # Copy iface_str
+    lea 16(%rsp), %rdi
+    mov %r13, %rsi
+    mov %ebx, %ecx
+    rep movsb
+
+    call wl_alloc_id
+    mov %eax, %r12d                      # %r12d = new_id
+    mov %r14d, 16(%rsp, %r8)             # version
+    mov %r12d, 20(%rsp, %r8)             # new_id
+
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov %r9d, %edx
+    syscall
+
+    mov %r12d, %eax
+    add $96, %rsp
+    pop %rbx
+    pop %r14
+    pop %r13
+    pop %r12
+    leave
+    ret
+
+# ------------------------------------------------------------------------------
+# wl_init:
+# Negotiates Wayland globals, creates xdg_toplevel window, waits for initial
+# configure, and sets up double-buffered wl_shm_pool via memfd_create.
+# Returns 1 on success, 0 on failure.
+# ------------------------------------------------------------------------------
+wl_init:
+    push %rbp
+    mov %rsp, %rbp
+    sub $96, %rsp
+
+    movl $4, wl_next_id(%rip)            # 2 = registry, 3 = sync1
+    movl $3, wl_sync_id(%rip)
+    movl $0, wl_sync_done(%rip)
+    movl $0, wl_configured(%rip)
+    movl $0, wl_rx_len(%rip)
+
+    # 1. wl_display::get_registry(2) + wl_display::sync(3)
+    movl $1, 0(%rsp)
+    movl $0x000C0001, 4(%rsp)            # size=12, op=1 (get_registry)
+    movl $2, 8(%rsp)
+    movl $1, 12(%rsp)
+    movl $0x000C0000, 16(%rsp)           # size=12, op=0 (sync)
+    movl $3, 20(%rsp)
+
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $24, %rdx
+    syscall
+
+.wi_wait_sync:
+    call wl_recv_and_dispatch
+    test %rax, %rax
+    jz .wi_fail
+    cmpl $0, wl_sync_done(%rip)
+    je .wi_wait_sync
+
+    # Verify mandatory globals were advertised
+    cmpl $0, wl_reg_comp_name(%rip); je .wi_fail
+    cmpl $0, wl_reg_shm_name(%rip);  je .wi_fail
+    cmpl $0, wl_reg_xdg_name(%rip);  je .wi_fail
+
+    # 2. Bind globals sequentially
+    mov wl_reg_comp_name(%rip), %edi
+    lea str_wl_comp(%rip), %rsi
+    mov wl_reg_comp_ver(%rip), %edx
+    cmp $4, %edx
+    jle 1f
+    mov $4, %edx
+1:  call wl_bind_global
+    mov %eax, wl_comp_id(%rip)
+
+    mov wl_reg_shm_name(%rip), %edi
+    lea str_wl_shm(%rip), %rsi
+    mov $1, %edx
+    call wl_bind_global
+    mov %eax, wl_shm_id(%rip)
+
+    mov wl_reg_xdg_name(%rip), %edi
+    lea str_wl_xdg(%rip), %rsi
+    mov wl_reg_xdg_ver(%rip), %edx
+    cmp $2, %edx
+    jle 1f
+    mov $2, %edx
+1:  call wl_bind_global
+    mov %eax, wl_xdg_id(%rip)
+
+    cmpl $0, wl_reg_seat_name(%rip)
+    je .wi_chk_cur
+    mov wl_reg_seat_name(%rip), %edi
+    lea str_wl_seat(%rip), %rsi
+    mov wl_reg_seat_ver(%rip), %edx
+    cmp $5, %edx
+    jle 1f
+    mov $5, %edx
+1:  call wl_bind_global
+    mov %eax, wl_seat_id(%rip)
+
+.wi_chk_cur:
+    cmpl $0, wl_reg_cur_name(%rip)
+    je .wi_create_surf
+    mov wl_reg_cur_name(%rip), %edi
+    lea str_wl_cur_mgr(%rip), %rsi
+    mov $1, %edx
+    call wl_bind_global
+    mov %eax, wl_cur_mgr_id(%rip)
+
+.wi_create_surf:
+    # 3. Create wl_surface, xdg_surface, xdg_toplevel
+    call wl_alloc_id
+    mov %eax, wl_surf_id(%rip)
+    mov wl_comp_id(%rip), %ecx
+    mov %ecx, 0(%rsp)
+    movl $0x000C0000, 4(%rsp)            # wl_compositor::create_surface (op 0, len 12)
+    mov %eax, 8(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $12, %rdx
+    syscall
+
+    call wl_alloc_id
+    mov %eax, wl_xdg_surf_id(%rip)
+    mov wl_xdg_id(%rip), %ecx
+    mov %ecx, 0(%rsp)
+    movl $0x00100002, 4(%rsp)            # xdg_wm_base::get_xdg_surface (op 2, len 16)
+    mov %eax, 8(%rsp)
+    mov wl_surf_id(%rip), %ecx
+    mov %ecx, 12(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $16, %rdx
+    syscall
+
+    call wl_alloc_id
+    mov %eax, wl_toplevel_id(%rip)
+    mov wl_xdg_surf_id(%rip), %ecx
+    mov %ecx, 0(%rsp)
+    movl $0x000C0001, 4(%rsp)            # xdg_surface::get_toplevel (op 1, len 12)
+    mov %eax, 8(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $12, %rdx
+    syscall
+
+    # xdg_toplevel::set_title("Calculator") (op 2, size 24)
+    mov wl_toplevel_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x00180002, 4(%rsp)
+    movl $11, 8(%rsp)
+    movl $0x636C6143, 12(%rsp)           # "Calc"
+    movl $0x74616C75, 16(%rsp)           # "ulat"
+    movl $0x0000726F, 20(%rsp)           # "or  "
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $24, %rdx
+    syscall
+
+    # xdg_toplevel::set_app_id("assembly-calculator") (op 3, size 32)
+    mov wl_toplevel_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x00200003, 4(%rsp)
+    movl $20, 8(%rsp)
+    lea 12(%rsp), %rdi
+    lea str_wl_app_id(%rip), %rsi
+    mov $20, %ecx
+    rep movsb
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $32, %rdx
+    syscall
+
+    # xdg_toplevel::set_min_size(360, 500) (op 8, size 16)
+    mov wl_toplevel_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x00100008, 4(%rsp)
+    movl $MIN_WIN_W, 8(%rsp)
+    movl $MIN_WIN_H, 12(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $16, %rdx
+    syscall
+
+    # xdg_toplevel::set_max_size(3840, 2160) (op 7, size 16)
+    mov wl_toplevel_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x00100007, 4(%rsp)
+    movl $MAX_WIN_W, 8(%rsp)
+    movl $MAX_WIN_H, 12(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $16, %rdx
+    syscall
+
+    # Initial wl_surface::commit() (op 6, size 8)
+    mov wl_surf_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x00080006, 4(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $8, %rdx
+    syscall
+
+    # 4. Wait for initial xdg_surface::configure
+.wi_wait_cfg:
+    call wl_recv_and_dispatch
+    test %rax, %rax
+    jz .wi_fail
+    cmpl $0, wl_configured(%rip)
+    je .wi_wait_cfg
+
+    # 5. Allocate double-buffered SHM via memfd_create + wl_shm::create_pool
+    mov $SYS_MEMFD_CREATE, %rax
+    lea str_wl_shm_name(%rip), %rdi
+    mov $1, %rsi                         # MFD_CLOEXEC
+    syscall
+    cmp $0, %rax
+    jl .wi_fail
+    mov %eax, %r12d                      # %r12d = shm_fd
+
+    mov $SYS_FTRUNCATE, %rax
+    mov %r12d, %edi
+    mov $(2 * MAX_FB_SIZE), %rsi
+    syscall
+    cmp $0, %rax
+    jl .wi_close_shm_fail
+
+    mov $SYS_MMAP, %rax
+    xor %rdi, %rdi
+    mov $(2 * MAX_FB_SIZE), %rsi
+    mov $3, %rdx                         # PROT_READ | PROT_WRITE
+    mov $1, %r10                         # MAP_SHARED
+    mov %r12d, %r8d
+    xor %r9, %r9
+    syscall
+    cmp $0, %rax
+    jl .wi_close_shm_fail
+    mov %rax, wl_shm_ptr(%rip)
+
+    call wl_alloc_id
+    mov %eax, wl_pool_id(%rip)
+    mov wl_shm_id(%rip), %ecx
+    mov %ecx, 0(%rsp)
+    movl $0x00100000, 4(%rsp)            # wl_shm::create_pool (op 0, len 16)
+    mov %eax, 8(%rsp)
+    movl $(2 * MAX_FB_SIZE), 12(%rsp)
+    mov %rsp, %rdi
+    mov $16, %esi
+    mov %r12d, %edx
+    call wl_send_fd_msg
+
+    mov $SYS_CLOSE, %rax
+    mov %r12d, %edi
+    syscall
+
+    mov $1, %rax
+    leave
+    ret
+
+.wi_close_shm_fail:
+    mov $SYS_CLOSE, %rax
+    mov %r12d, %edi
+    syscall
+.wi_fail:
+    xor %rax, %rax
+    leave
+    ret
+
+# ------------------------------------------------------------------------------
+# wl_recv_and_dispatch:
+# Reads Wayland wire messages via SYS_RECVMSG, closes any received SCM_RIGHTS
+# fds (e.g. wl_keyboard::keymap), and dispatches all complete messages.
+# Returns 1 on success, 0 on disconnect/EOF.
+# ------------------------------------------------------------------------------
+wl_recv_and_dispatch:
+    push %rbp
+    mov %rsp, %rbp
+    push %r12
+    push %r13
+    push %r14
+    push %rbx
+    sub $192, %rsp
+
+    mov wl_rx_len(%rip), %eax
+    mov $16384, %ecx
+    sub %eax, %ecx
+    jle .wrd_dispatch                    # Buffer full, drain existing messages first
+
+    # struct iovec at 0(%rsp)
+    lea wl_rx_buf(%rip), %rdi
+    add %rax, %rdi
+    mov %rdi, 0(%rsp)
+    mov %rcx, 8(%rsp)
+
+    # struct msghdr at 112(%rsp), cmsg_buf at 16(%rsp)
+    movq $0, 112(%rsp)
+    movq $0, 120(%rsp)
+    mov %rsp, 128(%rsp)
+    movq $1, 136(%rsp)
+    lea 16(%rsp), %rax
+    mov %rax, 144(%rsp)
+    movq $96, 152(%rsp)                  # msg_controllen = 96
+    movq $0, 160(%rsp)
+
+    mov $SYS_RECVMSG, %rax
+    mov sock_fd(%rip), %rdi
+    lea 112(%rsp), %rsi
+    xor %rdx, %rdx
+    syscall
+    cmp $0, %rax
+    jle .wrd_eof
+
+    add %eax, wl_rx_len(%rip)
+
+    # Close any SCM_RIGHTS fds passed in cmsg_buf (e.g. wl_keyboard::keymap)
+    mov 152(%rsp), %r13                  # msg_controllen
+    xor %rbx, %rbx                       # offset into cmsg_buf
+.wrd_cmsg_loop:
+    lea 16(%rbx), %rax
+    cmp %r13, %rax
+    jg .wrd_dispatch
+    lea 16(%rsp, %rbx), %r14             # cmsghdr*
+    mov 0(%r14), %rcx                    # cmsg_len
+    cmp $16, %rcx
+    jl .wrd_dispatch
+    cmpl $1, 8(%r14)                     # SOL_SOCKET
+    jne .wrd_cmsg_next
+    cmpl $1, 12(%r14)                    # SCM_RIGHTS
+    jne .wrd_cmsg_next
+
+    mov $16, %r12
+.wrd_fd_loop:
+    lea 4(%r12), %rax
+    cmp %rcx, %rax
+    jg .wrd_cmsg_next
+    mov (%r14, %r12), %edi
+    push %rcx
+    mov $SYS_CLOSE, %rax
+    syscall
+    pop %rcx
+    add $4, %r12
+    jmp .wrd_fd_loop
+
+.wrd_cmsg_next:
+    add $7, %rcx
+    and $-8, %rcx
+    add %rcx, %rbx
+    jmp .wrd_cmsg_loop
+
+.wrd_dispatch:
+    xor %r12d, %r12d                     # cursor = 0
+.wrd_msg_loop:
+    lea 8(%r12), %eax
+    cmp wl_rx_len(%rip), %eax
+    jg .wrd_shift
+
+    lea wl_rx_buf(%rip), %rdx
+    add %r12, %rdx
+    mov (%rdx), %edi                     # obj_id
+    mov 4(%rdx), %eax                    # size_op
+    mov %eax, %esi
+    and $0xFFFF, %esi                    # opcode
+    shr $16, %eax                        # msg_size
+    cmp $8, %eax
+    jl .wrd_shift
+    lea (%r12, %rax), %ecx
+    cmp wl_rx_len(%rip), %ecx
+    jg .wrd_shift
+
+    mov %eax, %r13d                      # save msg_size
+    call wl_dispatch_msg
+    add %r13d, %r12d
+    jmp .wrd_msg_loop
+
+.wrd_shift:
+    mov wl_rx_len(%rip), %ecx
+    sub %r12d, %ecx
+    mov %ecx, wl_rx_len(%rip)
+    test %ecx, %ecx
+    jle .wrd_ok
+    test %r12d, %r12d
+    jz .wrd_ok
+    lea wl_rx_buf(%rip), %rdi
+    lea (%rdi, %r12), %rsi
+    rep movsb
+
+.wrd_ok:
+    mov $1, %rax
+    add $192, %rsp
+    pop %rbx
+    pop %r14
+    pop %r13
+    pop %r12
+    leave
+    ret
+
+.wrd_eof:
+    xor %rax, %rax
+    add $192, %rsp
+    pop %rbx
+    pop %r14
+    pop %r13
+    pop %r12
+    leave
+    ret
+
+# ------------------------------------------------------------------------------
+# wl_dispatch_msg:
+# Inputs: %edi = obj_id, %esi = opcode, %rdx = msg_ptr
+# ------------------------------------------------------------------------------
+wl_dispatch_msg:
+    push %rbp
+    mov %rsp, %rbp
+    push %r12
+    push %r13
+    push %r14
+    push %rbx
+    sub $48, %rsp
+
+    mov %edi, %r12d                      # obj_id
+    mov %esi, %r13d                      # opcode
+    mov %rdx, %r8                        # msg_ptr
+
+    # 1. wl_display (id = 1)
+    cmp $1, %r12d
+    jne .wd_chk_reg
+    test %r13d, %r13d                    # error (op 0)
+    je exit_fail
+    jmp .wd_done
+
+.wd_chk_reg:
+    # 2. wl_registry (id = 2)
+    cmp $2, %r12d
+    jne .wd_chk_sync
+    test %r13d, %r13d                    # global (op 0)
+    jne .wd_done
+
+    mov 8(%r8), %eax                     # global name
+    mov 12(%r8), %ecx                    # str_len
+    lea 3(%rcx), %edx
+    and $-4, %edx                        # padded_len
+    mov 16(%r8, %rdx), %ecx              # version
+    mov %eax, -20(%rbp)                  # save name
+    mov %ecx, -24(%rbp)                  # save version
+    lea 16(%r8), %r9                     # iface ptr
+    mov %r9, -32(%rbp)
+
+    mov %r9, %rdi; lea str_wl_comp(%rip), %rsi; call streq
+    test %eax, %eax
+    jnz .wd_got_comp
+    mov -32(%rbp), %rdi; lea str_wl_shm(%rip), %rsi; call streq
+    test %eax, %eax
+    jnz .wd_got_shm
+    mov -32(%rbp), %rdi; lea str_wl_xdg(%rip), %rsi; call streq
+    test %eax, %eax
+    jnz .wd_got_xdg
+    mov -32(%rbp), %rdi; lea str_wl_seat(%rip), %rsi; call streq
+    test %eax, %eax
+    jnz .wd_got_seat
+    mov -32(%rbp), %rdi; lea str_wl_cur_mgr(%rip), %rsi; call streq
+    test %eax, %eax
+    jnz .wd_got_cur
+    jmp .wd_done
+
+.wd_got_comp:
+    mov -20(%rbp), %eax; mov %eax, wl_reg_comp_name(%rip)
+    mov -24(%rbp), %eax; mov %eax, wl_reg_comp_ver(%rip)
+    jmp .wd_done
+.wd_got_shm:
+    mov -20(%rbp), %eax; mov %eax, wl_reg_shm_name(%rip)
+    mov -24(%rbp), %eax; mov %eax, wl_reg_shm_ver(%rip)
+    jmp .wd_done
+.wd_got_xdg:
+    mov -20(%rbp), %eax; mov %eax, wl_reg_xdg_name(%rip)
+    mov -24(%rbp), %eax; mov %eax, wl_reg_xdg_ver(%rip)
+    jmp .wd_done
+.wd_got_seat:
+    mov -20(%rbp), %eax; mov %eax, wl_reg_seat_name(%rip)
+    mov -24(%rbp), %eax; mov %eax, wl_reg_seat_ver(%rip)
+    jmp .wd_done
+.wd_got_cur:
+    mov -20(%rbp), %eax; mov %eax, wl_reg_cur_name(%rip)
+    mov -24(%rbp), %eax; mov %eax, wl_reg_cur_ver(%rip)
+    jmp .wd_done
+
+.wd_chk_sync:
+    cmp wl_sync_id(%rip), %r12d
+    jne .wd_chk_xdg
+    test %r13d, %r13d                    # done (op 0)
+    jne .wd_done
+    movl $1, wl_sync_done(%rip)
+    jmp .wd_done
+
+.wd_chk_xdg:
+    cmp wl_xdg_id(%rip), %r12d
+    jne .wd_chk_xdg_surf
+    test %r13d, %r13d                    # ping (op 0)
+    jne .wd_done
+    # Reply with xdg_wm_base::pong(serial) (op 3, len 12)
+    mov wl_xdg_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x000C0003, 4(%rsp)
+    mov 8(%r8), %eax
+    mov %eax, 8(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $12, %rdx
+    syscall
+    jmp .wd_done
+
+.wd_chk_xdg_surf:
+    cmp wl_xdg_surf_id(%rip), %r12d
+    jne .wd_chk_toplevel
+    test %r13d, %r13d                    # configure (op 0)
+    jne .wd_done
+    mov 8(%r8), %r9d                     # serial
+
+    # Apply pending toplevel dimensions if non-zero
+    mov wl_pending_w(%rip), %eax
+    mov wl_pending_h(%rip), %edx
+    test %eax, %eax
+    jle .wxs_ack
+    test %edx, %edx
+    jle .wxs_ack
+
+    cmp $MIN_WIN_W, %eax; jge 1f; mov $MIN_WIN_W, %eax
+1:  cmp $MAX_WIN_W, %eax; jle 1f; mov $MAX_WIN_W, %eax
+1:  cmp $MIN_WIN_H, %edx; jge 1f; mov $MIN_WIN_H, %edx
+1:  cmp $MAX_WIN_H, %edx; jle 1f; mov $MAX_WIN_H, %edx
+1:  mov %eax, win_w(%rip)
+    mov %edx, win_h(%rip)
+
+.wxs_ack:
+    movl $0, wl_pending_w(%rip)
+    movl $0, wl_pending_h(%rip)
+
+    # xdg_surface::set_window_geometry(0, 0, win_w, win_h) (op 3, len 24)
+    mov wl_xdg_surf_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x00180003, 4(%rsp)
+    movl $0, 8(%rsp)
+    movl $0, 12(%rsp)
+    mov win_w(%rip), %eax
+    mov %eax, 16(%rsp)
+    mov win_h(%rip), %eax
+    mov %eax, 20(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $24, %rdx
+    syscall
+
+    # xdg_surface::ack_configure(serial) (op 4, len 12)
+    mov wl_xdg_surf_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x000C0004, 4(%rsp)
+    mov %r9d, 8(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $12, %rdx
+    syscall
+
+    movl $1, wl_configured(%rip)
+    movl $1, dirty(%rip)
+    jmp .wd_done
+
+.wd_chk_toplevel:
+    cmp wl_toplevel_id(%rip), %r12d
+    jne .wd_chk_seat
+    cmp $1, %r13d                        # close (op 1)
+    je exit_clean
+    test %r13d, %r13d                    # configure (op 0)
+    jne .wd_done
+
+    mov 8(%r8), %eax
+    mov %eax, wl_pending_w(%rip)
+    mov 12(%r8), %eax
+    mov %eax, wl_pending_h(%rip)
+
+    # Scan states array for maximized(1) or fullscreen(2)
+    mov 16(%r8), %ecx                    # byte length
+    shr $2, %ecx                         # dword count
+    xor %edx, %edx                       # new_fullmax = 0
+    xor %r9d, %r9d                       # i = 0
+.wt_st_loop:
+    cmp %ecx, %r9d
+    jge .wt_st_done
+    mov 20(%r8, %r9, 4), %eax
+    cmp $1, %eax
+    je .wt_st_hit
+    cmp $2, %eax
+    je .wt_st_hit
+    inc %r9d
+    jmp .wt_st_loop
+.wt_st_hit:
+    mov $1, %edx
+.wt_st_done:
+    cmp wl_is_fullmax(%rip), %edx
+    je .wd_done
+    mov %edx, wl_is_fullmax(%rip)
+    movl $1, dirty(%rip)
+    jmp .wd_done
+
+.wd_chk_seat:
+    cmp wl_seat_id(%rip), %r12d
+    jne .wd_chk_ptr
+    test %r13d, %r13d                    # capabilities (op 0)
+    jne .wd_done
+    mov 8(%r8), %r9d                     # caps
+
+    test $1, %r9d                        # WL_SEAT_CAPABILITY_POINTER
+    jz .ws_chk_kbd
+    cmpl $0, wl_pointer_id(%rip)
+    jne .ws_chk_kbd
+
+    call wl_alloc_id
+    mov %eax, wl_pointer_id(%rip)
+    mov wl_seat_id(%rip), %ecx
+    mov %ecx, 0(%rsp)
+    movl $0x000C0000, 4(%rsp)            # wl_seat::get_pointer (op 0, len 12)
+    mov %eax, 8(%rsp)
+    push %r9
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    add $8, %rsi                         # compensate push %r9
+    mov $12, %rdx
+    syscall
+    pop %r9
+
+    cmpl $0, wl_cur_mgr_id(%rip)
+    je .ws_chk_kbd
+    call wl_alloc_id
+    mov %eax, wl_cur_dev_id(%rip)
+    mov wl_cur_mgr_id(%rip), %ecx
+    mov %ecx, 0(%rsp)
+    movl $0x00100001, 4(%rsp)            # wp_cursor_shape_manager_v1::get_pointer (op 1, len 16)
+    mov %eax, 8(%rsp)
+    mov wl_pointer_id(%rip), %ecx
+    mov %ecx, 12(%rsp)
+    push %r9
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    add $8, %rsi
+    mov $16, %rdx
+    syscall
+    pop %r9
+
+.ws_chk_kbd:
+    test $2, %r9d                        # WL_SEAT_CAPABILITY_KEYBOARD
+    jz .wd_done
+    cmpl $0, wl_keyboard_id(%rip)
+    jne .wd_done
+
+    call wl_alloc_id
+    mov %eax, wl_keyboard_id(%rip)
+    mov wl_seat_id(%rip), %ecx
+    mov %ecx, 0(%rsp)
+    movl $0x000C0001, 4(%rsp)            # wl_seat::get_keyboard (op 1, len 12)
+    mov %eax, 8(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $12, %rdx
+    syscall
+    jmp .wd_done
+
+.wd_chk_ptr:
+    cmp wl_pointer_id(%rip), %r12d
+    jne .wd_chk_kbd
+    test %r13d, %r13d                    # enter (op 0)
+    je .wp_enter
+    cmp $1, %r13d                        # leave (op 1)
+    je .wp_leave
+    cmp $2, %r13d                        # motion (op 2)
+    je .wp_motion
+    cmp $3, %r13d                        # button (op 3)
+    je .wp_button
+    jmp .wd_done
+
+.wp_enter:
+    mov 8(%r8), %eax
+    mov %eax, wl_ptr_serial(%rip)
+    movl $-1, active_cursor(%rip)
+    mov 16(%r8), %ecx
+    sar $8, %ecx
+    mov 20(%r8), %edx
+    sar $8, %edx
+    call ui_handle_motion
+    jmp .wd_done
+
+.wp_leave:
+    movl $-1, hover_btn(%rip)
+    movl $-1, active_btn(%rip)
+    movl $-1, active_cursor(%rip)
+    movl $1, dirty(%rip)
+    jmp .wd_done
+
+.wp_motion:
+    mov 12(%r8), %ecx
+    sar $8, %ecx
+    mov 16(%r8), %edx
+    sar $8, %edx
+    call ui_handle_motion
+    jmp .wd_done
+
+.wp_button:
+    mov 8(%r8), %eax
+    mov %eax, wl_btn_serial(%rip)
+    cmpl $272, 16(%r8)                   # BTN_LEFT (0x110)
+    jne .wd_done
+    cmpl $1, 20(%r8)                     # pressed (1)
+    jne .wp_brel
+    mov ptr_x(%rip), %ecx
+    mov ptr_y(%rip), %edx
+    call ui_handle_bpress
+    jmp .wd_done
+.wp_brel:
+    movl $-1, active_btn(%rip)
+    movl $1, dirty(%rip)
+    jmp .wd_done
+
+.wd_chk_kbd:
+    cmp wl_keyboard_id(%rip), %r12d
+    jne .wd_done
+    cmp $4, %r13d                        # modifiers (op 4)
+    je .wk_mods
+    cmp $3, %r13d                        # key (op 3)
+    jne .wd_done
+
+    mov 20(%r8), %eax                    # state: 1=pressed, 2=repeat
+    cmp $1, %eax
+    je .wk_pressed
+    cmp $2, %eax
+    jne .wd_done
+.wk_pressed:
+    mov 16(%r8), %eax                    # evdev keycode
+    cmpl $0, wl_shift_down(%rip)
+    je .wk_unshifted
+
+    cmp $13, %eax; je .wk_sh_add         # Shift + '=' -> '+'
+    cmp $9, %eax;  je .wk_sh_mul         # Shift + '8' -> '*'
+    cmp $10, %eax; je .wk_sh_lparen      # Shift + '9' -> '('
+    cmp $11, %eax; je .wk_sh_rparen      # Shift + '0' -> ')'
+    cmp $6, %eax;  je .wk_sh_pct         # Shift + '5' -> '%'
+
+.wk_unshifted:
+    add $8, %eax                         # Linux X11 keycode = evdev + 8
+    call ui_handle_keycode
+    jmp .wd_done
+
+.wk_sh_add:    call op_add;     movl $1, dirty(%rip); jmp .wd_done
+.wk_sh_mul:    call op_mul;     movl $1, dirty(%rip); jmp .wd_done
+.wk_sh_lparen: call op_lparen;  movl $1, dirty(%rip); jmp .wd_done
+.wk_sh_rparen: call op_rparen;  movl $1, dirty(%rip); jmp .wd_done
+.wk_sh_pct:    call op_percent; movl $1, dirty(%rip); jmp .wd_done
+
+.wk_mods:
+    mov 12(%r8), %eax                    # mods_depressed
+    and $1, %eax                         # Shift mask (bit 0)
+    mov %eax, wl_shift_down(%rip)
+
+.wd_done:
+    add $48, %rsp
+    pop %rbx
+    pop %r14
+    pop %r13
+    pop %r12
+    leave
+    ret
+
+# ------------------------------------------------------------------------------
+# wl_set_cursor_kind:
+# Inputs: %edi = cursor kind (0=default, 1=ew, 2=ns, 3=nw, 4=ne, 5=sw, 6=se)
+# ------------------------------------------------------------------------------
+wl_set_cursor_kind:
+    cmpl $0, wl_cur_dev_id(%rip)
+    je .wsc_ret
+    sub $32, %rsp
+    lea wl_cursor_shape_map(%rip), %rax
+    mov (%rax, %rdi, 4), %ecx            # shape enum
+    mov wl_cur_dev_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x00100001, 4(%rsp)            # set_shape (op 1, len 16)
+    mov wl_ptr_serial(%rip), %eax
+    mov %eax, 8(%rsp)
+    mov %ecx, 12(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $16, %rdx
+    syscall
+    add $32, %rsp
+.wsc_ret:
+    ret
+
+# ------------------------------------------------------------------------------
+# wl_start_drag / wl_start_resize:
+# Interactive move and resize via xdg_toplevel::move / xdg_toplevel::resize.
+# ------------------------------------------------------------------------------
+wl_start_drag:
+    cmpl $0, wl_seat_id(%rip)
+    je .wsd_ret
+    sub $32, %rsp
+    mov wl_toplevel_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x00100005, 4(%rsp)            # xdg_toplevel::move (op 5, len 16)
+    mov wl_seat_id(%rip), %eax
+    mov %eax, 8(%rsp)
+    mov wl_btn_serial(%rip), %eax
+    mov %eax, 12(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $16, %rdx
+    syscall
+    add $32, %rsp
+.wsd_ret:
+    ret
+
+wl_start_resize:
+    cmpl $0, wl_seat_id(%rip)
+    je .wsr_ret
+    sub $32, %rsp
+    lea wl_resize_edge_map(%rip), %rax
+    movzbq (%rax, %rdi), %rcx            # xdg_toplevel::resize_edge
+    mov wl_toplevel_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x00140006, 4(%rsp)            # xdg_toplevel::resize (op 6, len 20)
+    mov wl_seat_id(%rip), %eax
+    mov %eax, 8(%rsp)
+    mov wl_btn_serial(%rip), %eax
+    mov %eax, 12(%rsp)
+    mov %ecx, 16(%rsp)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $20, %rdx
+    syscall
+    add $32, %rsp
+.wsr_ret:
+    ret
+
+# ------------------------------------------------------------------------------
+# wl_blit_fb:
+# Copies fb_ptr into double-buffered wl_shm_pool slot with ARGB8888 alpha
+# corner masking, attaches buffer, damages surface, and commits.
+# ------------------------------------------------------------------------------
+wl_blit_fb:
+    push %rbp
+    mov %rsp, %rbp
+    push %r12
+    push %r13
+    push %r14
+    push %rbx
+    sub $48, %rsp
+
+    # Flip ping-pong slot (0 <-> 1)
+    mov wl_cur_slot(%rip), %r12d
+    xor $1, %r12d
+    mov %r12d, wl_cur_slot(%rip)
+
+    # Offset = slot * MAX_FB_SIZE
+    xor %r13, %r13
+    test %r12d, %r12d
+    jz 1f
+    mov $MAX_FB_SIZE, %r13d
+1:
+    # Check if wl_buffer in this slot matches (win_w, win_h)
+    lea wl_buf_ids(%rip), %rax
+    mov (%rax, %r12, 4), %ebx
+    test %ebx, %ebx
+    jz .wb_need_buf
+    lea wl_buf_w(%rip), %rax
+    mov (%rax, %r12, 4), %ecx
+    cmp win_w(%rip), %ecx
+    jne .wb_destroy_old
+    lea wl_buf_h(%rip), %rax
+    mov (%rax, %r12, 4), %ecx
+    cmp win_h(%rip), %ecx
+    je .wb_copy_pixels
+
+.wb_destroy_old:
+    mov %ebx, 0(%rsp)
+    movl $0x00080000, 4(%rsp)            # wl_buffer::destroy (op 0, len 8)
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $8, %rdx
+    syscall
+
+.wb_need_buf:
+    call wl_alloc_id
+    mov %eax, %ebx
+    lea wl_buf_ids(%rip), %rcx
+    mov %ebx, (%rcx, %r12, 4)
+    lea wl_buf_w(%rip), %rcx
+    mov win_w(%rip), %eax
+    mov %eax, (%rcx, %r12, 4)
+    lea wl_buf_h(%rip), %rcx
+    mov win_h(%rip), %eax
+    mov %eax, (%rcx, %r12, 4)
+
+    # wl_shm_pool::create_buffer(id, offset, w, h, w*4, format=0 ARGB8888) (op 0, len 32)
+    mov wl_pool_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x00200000, 4(%rsp)
+    mov %ebx, 8(%rsp)
+    mov %r13d, 12(%rsp)
+    mov win_w(%rip), %eax
+    mov %eax, 16(%rsp)
+    mov win_h(%rip), %ecx
+    mov %ecx, 20(%rsp)
+    shl $2, %eax
+    mov %eax, 24(%rsp)                   # stride = win_w * 4
+    movl $0, 28(%rsp)                    # format 0 = ARGB8888
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $32, %rdx
+    syscall
+
+.wb_copy_pixels:
+    # %r14 = dest shm buffer base = wl_shm_ptr + offset
+    mov wl_shm_ptr(%rip), %r14
+    add %r13, %r14
+    mov fb_ptr(%rip), %rsi
+    mov %r14, %rdi
+    mov win_w(%rip), %ecx
+    imul win_h(%rip), %ecx
+.wb_px_loop:
+    mov (%rsi), %eax
+    or $0xFF000000, %eax                 # Opaque alpha for interior
+    mov %eax, (%rdi)
+    add $4, %rsi
+    add $4, %rdi
+    dec %ecx
+    jnz .wb_px_loop
+
+    # Apply 16px rounded-corner alpha transparency if floating (not maximized/fullscreen)
+    cmpl $0, wl_is_fullmax(%rip)
+    jne .wb_commit
+
+    lea corner_insets(%rip), %rsi
+    xor %r8d, %r8d                       # y = 0..15
+.wb_top_mask:
+    movzwl (%rsi, %r8, 2), %ecx          # inset
+    test %ecx, %ecx
+    jle .wb_top_next
+    mov %r8d, %eax
+    imul win_w(%rip), %eax
+    shl $2, %rax
+    add %r14, %rax
+    mov %rax, %rdi
+    push %rcx
+    xor %eax, %eax
+    rep stosl                            # mask left corner
+    pop %rcx
+    mov %r8d, %eax
+    imul win_w(%rip), %eax
+    add win_w(%rip), %eax
+    sub %ecx, %eax
+    shl $2, %rax
+    add %r14, %rax
+    mov %rax, %rdi
+    xor %eax, %eax
+    rep stosl                            # mask right corner
+.wb_top_next:
+    inc %r8d
+    cmp $16, %r8d
+    jl .wb_top_mask
+
+    xor %r8d, %r8d                       # i = 0..15
+.wb_bot_mask:
+    mov $15, %eax
+    sub %r8d, %eax
+    movzwl (%rsi, %rax, 2), %ecx         # inset
+    test %ecx, %ecx
+    jle .wb_bot_next
+    mov win_h(%rip), %edx
+    sub $16, %edx
+    add %r8d, %edx                       # row y = win_h - 16 + i
+    mov %edx, %eax
+    imul win_w(%rip), %eax
+    shl $2, %rax
+    add %r14, %rax
+    mov %rax, %rdi
+    push %rcx
+    xor %eax, %eax
+    rep stosl
+    pop %rcx
+    mov %edx, %eax
+    imul win_w(%rip), %eax
+    add win_w(%rip), %eax
+    sub %ecx, %eax
+    shl $2, %rax
+    add %r14, %rax
+    mov %rax, %rdi
+    xor %eax, %eax
+    rep stosl
+.wb_bot_next:
+    inc %r8d
+    cmp $16, %r8d
+    jl .wb_bot_mask
+
+.wb_commit:
+    # wl_surface::attach(buf, 0, 0) (op 1, len 20)
+    mov wl_surf_id(%rip), %eax
+    mov %eax, 0(%rsp)
+    movl $0x00140001, 4(%rsp)
+    mov %ebx, 8(%rsp)
+    movl $0, 12(%rsp)
+    movl $0, 16(%rsp)
+
+    # wl_surface::damage_buffer(0, 0, win_w, win_h) (op 9, len 24)
+    mov %eax, 20(%rsp)
+    movl $0x00180009, 24(%rsp)
+    movl $0, 28(%rsp)
+    movl $0, 32(%rsp)
+    mov win_w(%rip), %ecx
+    mov %ecx, 36(%rsp)
+    mov win_h(%rip), %ecx
+    mov %ecx, 40(%rsp)
+
+    # wl_surface::commit() (op 6, len 8)
+    mov %eax, 44(%rsp)
+    movl $0x00080006, 48(%rsp)
+
+    mov $SYS_WRITE, %rax
+    mov sock_fd(%rip), %rdi
+    mov %rsp, %rsi
+    mov $52, %rdx
+    syscall
+
+    add $48, %rsp
+    pop %rbx
+    pop %r14
+    pop %r13
+    pop %r12
     leave
     ret
