@@ -1,7 +1,7 @@
-# Assembly-Calculator (v1.2.0)
+# Assembly-Calculator (v1.3.0)
 
 [![Release](https://img.shields.io/github/v/release/DuttaAB-dev/Assembly-Calculator?color=3584E4&label=version)](https://github.com/DuttaAB-dev/Assembly-Calculator/releases/latest)
-[![Binary Size](https://img.shields.io/badge/binary%20size-74%20KB-success)](https://github.com/DuttaAB-dev/Assembly-Calculator/releases/latest)
+[![Binary Size](https://img.shields.io/badge/binary%20size-87%20KB-success)](https://github.com/DuttaAB-dev/Assembly-Calculator/releases/latest)
 [![Pure Assembly](https://img.shields.io/badge/language-x86__64%20assembly-orange)](#)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-none%20(libc--free)-blue)](#)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -14,15 +14,15 @@ It features **zero external dependencies** — no C runtime (`libc`), no GTK, no
 
 ## Releases & Pre-Built Binaries
 
-Pre-compiled, statically linked standalone binaries (74 KB ELF) with zero dependencies are available on the [**Releases Page**](https://github.com/DuttaAB-dev/Assembly-Calculator/releases):
+Pre-compiled, statically linked standalone binaries (87 KB ELF) with zero dependencies are available on the [**Releases Page**](https://github.com/DuttaAB-dev/Assembly-Calculator/releases):
 
-### Download & Run v1.2.0
+### Download & Run v1.3.0
 ```bash
 # Download the compressed release archive
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.2.0/assembly-calculator-v1.2.0-linux-x86_64.tar.gz
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.3.0/assembly-calculator-v1.3.0-linux-x86_64.tar.gz
 
 # Extract the archive
-tar -xzf assembly-calculator-v1.2.0-linux-x86_64.tar.gz
+tar -xzf assembly-calculator-v1.3.0-linux-x86_64.tar.gz
 
 # Run directly on any x86_64 Linux system
 ./assembly-calculator
@@ -30,7 +30,7 @@ tar -xzf assembly-calculator-v1.2.0-linux-x86_64.tar.gz
 
 Or download the standalone executable directly:
 ```bash
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.2.0/assembly-calculator
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.3.0/assembly-calculator
 chmod +x assembly-calculator
 ./assembly-calculator
 ```
@@ -65,7 +65,7 @@ chmod +x assembly-calculator
   - **Programmer Mode**: 5x6 keypad layout with 64-bit integer signed arithmetic, bitwise logic (`&`, `|`, `^`, `~`, `<<`, `>>`), hexadecimal entry (`A`–`F`), and a live synchronized 4-base inspector displaying **HEX**, **DEC**, **OCT**, and **BIN** representations.
 
 - **Command-Line Interface**:
-  - `-v`, `--version`: Prints version metadata (`Assembly-Calculator v1.2.0`).
+  - `-v`, `--version`: Prints version metadata (`Assembly-Calculator v1.3.0`).
   - `-h`, `--help`: Prints comprehensive command-line options and usage syntax.
   - `--dump <file.ppm> [mode] [m|h]`: Headless CI rendering engine that renders pixel-accurate Netpbm PPM frames without requiring an X server or display connection.
 
@@ -145,7 +145,7 @@ The resulting executable is a standalone, statically linked ELF binary (`calcula
 ```bash
 make release
 ```
-Creates `dist/assembly-calculator`, `dist/assembly-calculator-v1.2.0-linux-x86_64.tar.gz`, and `dist/SHA256SUMS.txt`.
+Creates `dist/assembly-calculator`, `dist/assembly-calculator-v1.3.0-linux-x86_64.tar.gz`, and `dist/SHA256SUMS.txt`.
 
 ### Headless Verification (Frame Dump)
 To render and verify the UI headlessly without an X server:
@@ -177,6 +177,12 @@ make dump
 ---
 
 ## Release History
+
+### v1.3.0 (Native Wayland Support & Resizable CSD Window)
+- **Native Wayland Backend**: Direct binary Wayland protocol client (`wl_compositor`, `wl_shm` via `memfd_create` + `SCM_RIGHTS`, `xdg_wm_base`/`xdg_toplevel`, `wl_seat`, `wp_cursor_shape_manager_v1`) with automatic X11 fallback and `--x11` CLI override.
+- **Resizable CSD Window & Dynamic Scaling**: Dynamically scales the display card, keypad grids, headerbar controls, and popovers when resized, maximized, or fullscreened (minimum/maximum size hints on both Wayland and X11).
+- **Edge & Corner Resize Cursors**: Updates pointer cursors (`ew`, `ns`, `nw`, `ne`, `sw`, `se`) near window borders and corners on both Wayland and X11.
+- **Rounded Corners & Clean Alpha Masking**: ARGB8888 corner alpha masking when floating on Wayland (square when maximized/fullscreen) and cached X11 `SHAPE` rectangles updated on resize.
 
 ### v1.2.0 (Keypad Expansion, Live Preview & Typography Polish)
 - **Live Expression Preview & Dual Result Display**: Real-time evaluation of ongoing binary operations in the upper history row while typing second operand, with persistence across keystrokes and dual display upon evaluation.
