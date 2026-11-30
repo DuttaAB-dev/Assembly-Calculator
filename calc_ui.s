@@ -21,7 +21,7 @@
 # ------------------------------------------------------------------------------
 .extern ui_run, ui_quit, ui_request_redraw
 .extern ui_start_drag, ui_headerbar_hit, ui_parse_uint
-.extern gfx_draw_window_bg, gfx_draw_headerbar, gfx_measure_string
+.extern gfx_draw_window_bg, gfx_draw_headerbar, gfx_measure_glyph, gfx_measure_string
 .extern draw_rect, draw_squircle, draw_glyph, draw_string, draw_clock_icon
 .extern win_w, win_h
 
@@ -633,18 +633,14 @@ render_ui:
     mov $1, %r9d
     call draw_string
 
-    # Main active input string (scale 3 if <=14 chars, else scale 2)
-    lea disp_buf(%rip), %rdx
-    xor %rcx, %rcx
-.len_loop:
-    cmpb $0, (%rdx, %rcx)
-    jz .len_done
-    inc %rcx
-    jmp .len_loop
-.len_done:
-    cmp $14, %ecx
+    # Main active input string (scale 3 if fits inside display card, else scale 2)
+    lea disp_buf(%rip), %rdi
+    mov $3, %esi
+    call gfx_measure_string
+    mov win_w(%rip), %ecx
+    sub $68, %ecx
+    cmp %ecx, %eax
     jg .scale2_disp
-    imul $24, %ecx, %eax
     mov win_w(%rip), %edi
     sub $36, %edi
     sub %eax, %edi
@@ -662,7 +658,9 @@ render_ui:
     jmp .render_keypad
 
 .scale2_disp:
-    imul $16, %ecx, %eax
+    lea disp_buf(%rip), %rdi
+    mov $2, %esi
+    call gfx_measure_string
     mov win_w(%rip), %edi
     sub $36, %edi
     sub %eax, %edi
@@ -753,6 +751,7 @@ render_basic_keys:
     push %r12
     push %r13
     push %r14
+    push %rbx
 
     xor %r12d, %r12d
 .bk_loop:
@@ -807,15 +806,23 @@ render_basic_keys:
     je .bk_lbl_sqr
 
     lea basic_key_labels(%rip), %rax
-    movzbq (%rax, %r12), %rdx
-    mov kp_btn_w(%rip), %eax
-    sub $16, %eax
-    shr $1, %eax
-    add %eax, %edi
+    movzbq (%rax, %r12), %rbx
+    push %rdi
+    push %rsi
+    mov %ebx, %edi
+    mov $2, %esi
+    call gfx_measure_glyph
+    pop %rsi
+    pop %rdi
+    mov kp_btn_w(%rip), %edx
+    sub %eax, %edx
+    shr $1, %edx
+    add %edx, %edi
     mov kp_btn_h(%rip), %eax
     sub $32, %eax
     shr $1, %eax
     add %eax, %esi
+    mov %ebx, %edx
     mov $COL_TEXT_PRI, %r8d
     cmp $23, %r12d
     jne .bk_draw_g
@@ -826,10 +833,17 @@ render_basic_keys:
     jmp .bk_next
 
 .bk_lbl_sqr:
-    mov kp_btn_w(%rip), %eax
-    sub $24, %eax
-    shr $1, %eax
-    add %eax, %edi
+    push %rdi
+    push %rsi
+    lea str_lbl_sqr(%rip), %rdi
+    mov $1, %esi
+    call gfx_measure_string
+    pop %rsi
+    pop %rdi
+    mov kp_btn_w(%rip), %edx
+    sub %eax, %edx
+    shr $1, %edx
+    add %edx, %edi
     mov kp_btn_h(%rip), %eax
     sub $16, %eax
     shr $1, %eax
@@ -844,6 +858,7 @@ render_basic_keys:
     jmp .bk_loop
 
 .bk_done:
+    pop %rbx
     pop %r14
     pop %r13
     pop %r12
@@ -921,10 +936,17 @@ render_adv_keys:
 
     lea adv_key_types(%rip), %rax
     movzbq (%rax, %r12), %rbx
-    mov kp_btn_w(%rip), %eax
-    sub $16, %eax
-    shr $1, %eax
-    add %eax, %edi
+    push %rdi
+    push %rsi
+    mov %ebx, %edi
+    mov $2, %esi
+    call gfx_measure_glyph
+    pop %rsi
+    pop %rdi
+    mov kp_btn_w(%rip), %edx
+    sub %eax, %edx
+    shr $1, %edx
+    add %edx, %edi
     mov kp_btn_h(%rip), %eax
     sub $32, %eax
     shr $1, %eax
@@ -939,54 +961,34 @@ render_adv_keys:
     call draw_glyph
     jmp .ak_next
 
-.ak_lbl_sin:  lea str_lbl_sin(%rip), %rdx;  jmp .ak_draw_3
-.ak_lbl_cos:  lea str_lbl_cos(%rip), %rdx;  jmp .ak_draw_3
-.ak_lbl_tan:  lea str_lbl_tan(%rip), %rdx;  jmp .ak_draw_3
-.ak_lbl_log:  lea str_lbl_log(%rip), %rdx;  jmp .ak_draw_3
-.ak_lbl_sqr:  lea str_lbl_sqr(%rip), %rdx;  jmp .ak_draw_3
-.ak_lbl_inv:  lea str_lbl_inv(%rip), %rdx;  jmp .ak_draw_3
-.ak_lbl_abs:  lea str_lbl_abs(%rip), %rdx
+.ak_lbl_sin:  lea str_lbl_sin(%rip), %rbx;  jmp .ak_draw_str
+.ak_lbl_cos:  lea str_lbl_cos(%rip), %rbx;  jmp .ak_draw_str
+.ak_lbl_tan:  lea str_lbl_tan(%rip), %rbx;  jmp .ak_draw_str
+.ak_lbl_log:  lea str_lbl_log(%rip), %rbx;  jmp .ak_draw_str
+.ak_lbl_sqr:  lea str_lbl_sqr(%rip), %rbx;  jmp .ak_draw_str
+.ak_lbl_inv:  lea str_lbl_inv(%rip), %rbx;  jmp .ak_draw_str
+.ak_lbl_abs:  lea str_lbl_abs(%rip), %rbx;  jmp .ak_draw_str
+.ak_lbl_ln:   lea str_lbl_ln(%rip), %rbx;   jmp .ak_draw_str
+.ak_lbl_fact: lea str_lbl_fact(%rip), %rbx; jmp .ak_draw_str
+.ak_lbl_10x:  lea str_lbl_10x(%rip), %rbx
 
-.ak_draw_3:
-    mov kp_btn_w(%rip), %eax
-    sub $24, %eax
-    shr $1, %eax
-    add %eax, %edi
+.ak_draw_str:
+    push %rdi
+    push %rsi
+    mov %rbx, %rdi
+    mov $1, %esi
+    call gfx_measure_string
+    pop %rsi
+    pop %rdi
+    mov kp_btn_w(%rip), %edx
+    sub %eax, %edx
+    shr $1, %edx
+    add %edx, %edi
     mov kp_btn_h(%rip), %eax
     sub $16, %eax
     shr $1, %eax
     add %eax, %esi
-    mov $COL_TEXT_PRI, %r8d
-    mov $1, %r9d
-    call draw_string
-    jmp .ak_next
-
-.ak_lbl_ln:   lea str_lbl_ln(%rip), %rdx;   jmp .ak_draw_2
-.ak_lbl_fact: lea str_lbl_fact(%rip), %rdx
-.ak_draw_2:
-    mov kp_btn_w(%rip), %eax
-    sub $16, %eax
-    shr $1, %eax
-    add %eax, %edi
-    mov kp_btn_h(%rip), %eax
-    sub $16, %eax
-    shr $1, %eax
-    add %eax, %esi
-    mov $COL_TEXT_PRI, %r8d
-    mov $1, %r9d
-    call draw_string
-    jmp .ak_next
-
-.ak_lbl_10x:
-    lea str_lbl_10x(%rip), %rdx
-    mov kp_btn_w(%rip), %eax
-    sub $32, %eax
-    shr $1, %eax
-    add %eax, %edi
-    mov kp_btn_h(%rip), %eax
-    sub $16, %eax
-    shr $1, %eax
-    add %eax, %esi
+    mov %rbx, %rdx
     mov $COL_TEXT_PRI, %r8d
     mov $1, %r9d
     call draw_string
@@ -1066,10 +1068,17 @@ render_prog_keys:
 
     lea prog_key_types(%rip), %rax
     movzbq (%rax, %r12), %rbx
-    mov kp_btn_w(%rip), %eax
-    sub $16, %eax
-    shr $1, %eax
-    add %eax, %edi
+    push %rdi
+    push %rsi
+    mov %ebx, %edi
+    mov $2, %esi
+    call gfx_measure_glyph
+    pop %rsi
+    pop %rdi
+    mov kp_btn_w(%rip), %edx
+    sub %eax, %edx
+    shr $1, %edx
+    add %edx, %edi
     mov kp_btn_h(%rip), %eax
     sub $32, %eax
     shr $1, %eax
@@ -1084,17 +1093,25 @@ render_prog_keys:
     call draw_glyph
     jmp .pk_next
 
-.pk_lbl_shl: lea str_lbl_shl(%rip), %rdx; jmp .pk_draw_2
-.pk_lbl_shr: lea str_lbl_shr(%rip), %rdx
+.pk_lbl_shl: lea str_lbl_shl(%rip), %rbx; jmp .pk_draw_2
+.pk_lbl_shr: lea str_lbl_shr(%rip), %rbx
 .pk_draw_2:
-    mov kp_btn_w(%rip), %eax
-    sub $32, %eax
-    shr $1, %eax
-    add %eax, %edi
+    push %rdi
+    push %rsi
+    mov %rbx, %rdi
+    mov $2, %esi
+    call gfx_measure_string
+    pop %rsi
+    pop %rdi
+    mov kp_btn_w(%rip), %edx
+    sub %eax, %edx
+    shr $1, %edx
+    add %edx, %edi
     mov kp_btn_h(%rip), %eax
     sub $32, %eax
     shr $1, %eax
     add %eax, %esi
+    mov %rbx, %rdx
     mov $COL_TEXT_PRI, %r8d
     mov $2, %r9d
     call draw_string
@@ -1287,8 +1304,9 @@ render_history_popover:
     test %eax, %eax
     jnz .rhp_has_items
 
-    mov -20(%rbp), %edi; add $120, %edi; mov $160, %esi
-    lea str_hist_empty(%rip), %rdx; mov $COL_TEXT_SEC, %r8d; mov $1, %r9d
+    lea str_hist_empty(%rip), %rdi; mov $1, %esi; call gfx_measure_string
+    mov $364, %edi; sub %eax, %edi; shr $1, %edi; add -20(%rbp), %edi
+    mov $160, %esi; lea str_hist_empty(%rip), %rdx; mov $COL_TEXT_SEC, %r8d; mov $1, %r9d
     call draw_string
     jmp .rhp_bottom
 
@@ -1341,8 +1359,9 @@ render_history_popover:
     sub $8, %rsp; movq $8, (%rsp); call draw_squircle; add $8, %rsp
 .rhp_no_clrhov:
 
-    mov -20(%rbp), %edi; add $106, %edi; mov $282, %esi
-    lea str_hist_clear(%rip), %rdx; mov $COL_DEST, %r8d; mov $1, %r9d
+    lea str_hist_clear(%rip), %rdi; mov $1, %esi; call gfx_measure_string
+    mov $364, %edi; sub %eax, %edi; shr $1, %edi; add -20(%rbp), %edi
+    mov $282, %esi; lea str_hist_clear(%rip), %rdx; mov $COL_DEST, %r8d; mov $1, %r9d
     call draw_string
 
     add $32, %rsp

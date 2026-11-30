@@ -19,7 +19,7 @@
 // External Symbols from assembly-ui
 .extern ui_run, ui_quit, ui_request_redraw
 .extern ui_start_drag, ui_headerbar_hit, ui_parse_uint
-.extern gfx_draw_window_bg, gfx_draw_headerbar, gfx_measure_string
+.extern gfx_draw_window_bg, gfx_draw_headerbar, gfx_measure_glyph, gfx_measure_string
 .extern draw_rect, draw_squircle, draw_glyph, draw_string, draw_clock_icon
 .extern win_w, win_h
 
@@ -694,23 +694,17 @@ render_ui:
     mov  w4, #1
     bl   draw_string
 
-    // Main active input display
-    adrp x2, disp_buf; add x2, x2, :lo12:disp_buf
-    mov  w5, #0
-.len_loop:
-    ldrb w6, [x2, w5, uxtw]
-    cbz  w6, .len_done
-    add  w5, w5, #1
-    b    .len_loop
-.len_done:
-    cmp  w5, #14
+    // Main active input display (scale 3 if fits inside display card, else scale 2)
+    adrp x0, disp_buf; add x0, x0, :lo12:disp_buf
+    mov  w1, #3
+    bl   gfx_measure_string
+    adrp x9, win_w; ldr w5, [x9, :lo12:win_w]
+    sub  w6, w5, #68
+    cmp  w0, w6
     b.gt .scale2_disp
 
-    mov  w6, #24
-    mul  w6, w5, w6
-    adrp x9, win_w; ldr w0, [x9, :lo12:win_w]
+    sub  w0, w5, w0
     sub  w0, w0, #36
-    sub  w0, w0, w6
     cmp  w0, #32
     b.ge .x3_ok
     mov  w0, #32
@@ -718,16 +712,19 @@ render_ui:
     adrp x9, card_h; ldr w1, [x9, :lo12:card_h]
     add  w1, w1, #62
     sub  w1, w1, #70
+    adrp x2, disp_buf; add x2, x2, :lo12:disp_buf
     ldr  w3, =COL_TEXT_PRI
     mov  w4, #3
     bl   draw_string
     b    .render_keypad
 
 .scale2_disp:
-    lsl  w6, w5, #4
-    adrp x9, win_w; ldr w0, [x9, :lo12:win_w]
+    adrp x0, disp_buf; add x0, x0, :lo12:disp_buf
+    mov  w1, #2
+    bl   gfx_measure_string
+    adrp x9, win_w; ldr w5, [x9, :lo12:win_w]
+    sub  w0, w5, w0
     sub  w0, w0, #36
-    sub  w0, w0, w6
     cmp  w0, #32
     b.ge .x2_ok
     mov  w0, #32
@@ -735,6 +732,7 @@ render_ui:
     adrp x9, card_h; ldr w1, [x9, :lo12:card_h]
     add  w1, w1, #62
     sub  w1, w1, #62
+    adrp x2, disp_buf; add x2, x2, :lo12:disp_buf
     ldr  w3, =COL_TEXT_PRI
     mov  w4, #2
     bl   draw_string
@@ -863,10 +861,13 @@ render_basic_keys:
 
     adrp x9, basic_key_labels
     add  x9, x9, :lo12:basic_key_labels
-    ldrb w2, [x9, w19, uxtw]
+    ldrb w22, [x9, w19, uxtw]
 
+    mov  w0, w22
+    mov  w1, #2
+    bl   gfx_measure_glyph
     adrp x9, kp_btn_w; ldr w3, [x9, :lo12:kp_btn_w]
-    sub  w3, w3, #16
+    sub  w3, w3, w0
     lsr  w3, w3, #1
     add  w0, w20, w3
 
@@ -875,14 +876,19 @@ render_basic_keys:
     lsr  w3, w3, #1
     add  w1, w21, w3
 
+    mov  w2, w22
     ldr  w3, =COL_TEXT_PRI
     mov  w4, #2
     bl   draw_glyph
     b    .bk_next
 
 .bk_lbl_sqr:
+    adrp x22, str_lbl_sqr; add x22, x22, :lo12:str_lbl_sqr
+    mov  x0, x22
+    mov  w1, #1
+    bl   gfx_measure_string
     adrp x9, kp_btn_w; ldr w3, [x9, :lo12:kp_btn_w]
-    sub  w3, w3, #24
+    sub  w3, w3, w0
     lsr  w3, w3, #1
     add  w0, w20, w3
 
@@ -891,7 +897,7 @@ render_basic_keys:
     lsr  w3, w3, #1
     add  w1, w21, w3
 
-    adrp x2, str_lbl_sqr; add x2, x2, :lo12:str_lbl_sqr
+    mov  x2, x22
     ldr  w3, =COL_TEXT_PRI
     mov  w4, #1
     bl   draw_string
@@ -967,10 +973,13 @@ render_adv_keys:
     cmp  w19, #31; b.eq .ak_lbl_10x
 
     adrp x9, adv_key_types; add x9, x9, :lo12:adv_key_types
-    ldrb w2, [x9, w19, uxtw]
+    ldrb w22, [x9, w19, uxtw]
 
+    mov  w0, w22
+    mov  w1, #2
+    bl   gfx_measure_glyph
     adrp x9, kp_btn_w; ldr w3, [x9, :lo12:kp_btn_w]
-    sub  w3, w3, #16
+    sub  w3, w3, w0
     lsr  w3, w3, #1
     add  w0, w20, w3
 
@@ -979,54 +988,35 @@ render_adv_keys:
     lsr  w3, w3, #1
     add  w1, w21, w3
 
+    mov  w2, w22
     ldr  w3, =COL_TEXT_PRI
     mov  w4, #2
     bl   draw_glyph
     b    .ak_next
 
-.ak_lbl_sin:  adrp x2, str_lbl_sin;  add x2, x2, :lo12:str_lbl_sin;  b .ak_draw_3
-.ak_lbl_cos:  adrp x2, str_lbl_cos;  add x2, x2, :lo12:str_lbl_cos;  b .ak_draw_3
-.ak_lbl_tan:  adrp x2, str_lbl_tan;  add x2, x2, :lo12:str_lbl_tan;  b .ak_draw_3
-.ak_lbl_log:  adrp x2, str_lbl_log;  add x2, x2, :lo12:str_lbl_log;  b .ak_draw_3
-.ak_lbl_sqr:  adrp x2, str_lbl_sqr;  add x2, x2, :lo12:str_lbl_sqr;  b .ak_draw_3
-.ak_lbl_inv:  adrp x2, str_lbl_inv;  add x2, x2, :lo12:str_lbl_inv;  b .ak_draw_3
-.ak_lbl_abs:  adrp x2, str_lbl_abs;  add x2, x2, :lo12:str_lbl_abs
-.ak_draw_3:
+.ak_lbl_sin:  adrp x22, str_lbl_sin;  add x22, x22, :lo12:str_lbl_sin;  b .ak_draw_str
+.ak_lbl_cos:  adrp x22, str_lbl_cos;  add x22, x22, :lo12:str_lbl_cos;  b .ak_draw_str
+.ak_lbl_tan:  adrp x22, str_lbl_tan;  add x22, x22, :lo12:str_lbl_tan;  b .ak_draw_str
+.ak_lbl_log:  adrp x22, str_lbl_log;  add x22, x22, :lo12:str_lbl_log;  b .ak_draw_str
+.ak_lbl_sqr:  adrp x22, str_lbl_sqr;  add x22, x22, :lo12:str_lbl_sqr;  b .ak_draw_str
+.ak_lbl_inv:  adrp x22, str_lbl_inv;  add x22, x22, :lo12:str_lbl_inv;  b .ak_draw_str
+.ak_lbl_abs:  adrp x22, str_lbl_abs;  add x22, x22, :lo12:str_lbl_abs;  b .ak_draw_str
+.ak_lbl_ln:   adrp x22, str_lbl_ln;   add x22, x22, :lo12:str_lbl_ln;   b .ak_draw_str
+.ak_lbl_fact: adrp x22, str_lbl_fact; add x22, x22, :lo12:str_lbl_fact; b .ak_draw_str
+.ak_lbl_10x:  adrp x22, str_lbl_10x;  add x22, x22, :lo12:str_lbl_10x
+.ak_draw_str:
+    mov  x0, x22
+    mov  w1, #1
+    bl   gfx_measure_string
     adrp x9, kp_btn_w; ldr w3, [x9, :lo12:kp_btn_w]
-    sub  w3, w3, #24
+    sub  w3, w3, w0
     lsr  w3, w3, #1
     add  w0, w20, w3
     adrp x9, kp_btn_h; ldr w3, [x9, :lo12:kp_btn_h]
     sub  w3, w3, #16
     lsr  w3, w3, #1
     add  w1, w21, w3
-    ldr  w3, =COL_TEXT_PRI; mov w4, #1; bl draw_string
-    b    .ak_next
-
-.ak_lbl_ln:   adrp x2, str_lbl_ln;   add x2, x2, :lo12:str_lbl_ln;   b .ak_draw_2
-.ak_lbl_fact: adrp x2, str_lbl_fact; add x2, x2, :lo12:str_lbl_fact
-.ak_draw_2:
-    adrp x9, kp_btn_w; ldr w3, [x9, :lo12:kp_btn_w]
-    sub  w3, w3, #16
-    lsr  w3, w3, #1
-    add  w0, w20, w3
-    adrp x9, kp_btn_h; ldr w3, [x9, :lo12:kp_btn_h]
-    sub  w3, w3, #16
-    lsr  w3, w3, #1
-    add  w1, w21, w3
-    ldr  w3, =COL_TEXT_PRI; mov w4, #1; bl draw_string
-    b    .ak_next
-
-.ak_lbl_10x:
-    adrp x2, str_lbl_10x; add x2, x2, :lo12:str_lbl_10x
-    adrp x9, kp_btn_w; ldr w3, [x9, :lo12:kp_btn_w]
-    sub  w3, w3, #32
-    lsr  w3, w3, #1
-    add  w0, w20, w3
-    adrp x9, kp_btn_h; ldr w3, [x9, :lo12:kp_btn_h]
-    sub  w3, w3, #16
-    lsr  w3, w3, #1
-    add  w1, w21, w3
+    mov  x2, x22
     ldr  w3, =COL_TEXT_PRI; mov w4, #1; bl draw_string
 
 .ak_next:
@@ -1091,30 +1081,38 @@ render_prog_keys:
     cmp  w19, #6; b.eq .pk_lbl_shr
 
     adrp x9, prog_key_types; add x9, x9, :lo12:prog_key_types
-    ldrb w2, [x9, w19, uxtw]
+    ldrb w22, [x9, w19, uxtw]
 
+    mov  w0, w22
+    mov  w1, #2
+    bl   gfx_measure_glyph
     adrp x9, kp_btn_w; ldr w3, [x9, :lo12:kp_btn_w]
-    sub  w3, w3, #16
+    sub  w3, w3, w0
     lsr  w3, w3, #1
     add  w0, w20, w3
     adrp x9, kp_btn_h; ldr w3, [x9, :lo12:kp_btn_h]
     sub  w3, w3, #32
     lsr  w3, w3, #1
     add  w1, w21, w3
+    mov  w2, w22
     ldr  w3, =COL_TEXT_PRI; mov w4, #2; bl draw_glyph
     b    .pk_next
 
-.pk_lbl_shl: adrp x2, str_lbl_shl; add x2, x2, :lo12:str_lbl_shl; b .pk_draw_2
-.pk_lbl_shr: adrp x2, str_lbl_shr; add x2, x2, :lo12:str_lbl_shr
+.pk_lbl_shl: adrp x22, str_lbl_shl; add x22, x22, :lo12:str_lbl_shl; b .pk_draw_2
+.pk_lbl_shr: adrp x22, str_lbl_shr; add x22, x22, :lo12:str_lbl_shr
 .pk_draw_2:
+    mov  x0, x22
+    mov  w1, #2
+    bl   gfx_measure_string
     adrp x9, kp_btn_w; ldr w3, [x9, :lo12:kp_btn_w]
-    sub  w3, w3, #32
+    sub  w3, w3, w0
     lsr  w3, w3, #1
     add  w0, w20, w3
     adrp x9, kp_btn_h; ldr w3, [x9, :lo12:kp_btn_h]
     sub  w3, w3, #32
     lsr  w3, w3, #1
     add  w1, w21, w3
+    mov  x2, x22
     ldr  w3, =COL_TEXT_PRI; mov w4, #2; bl draw_string
 
 .pk_next:
@@ -1285,8 +1283,10 @@ render_history_popover:
     adrp x9, history_count; ldr w0, [x9, :lo12:history_count]
     cbnz w0, .rhp_has_items
 
-    add  w0, w19, #120; mov w1, #160
-    adrp x2, str_hist_empty; add x2, x2, :lo12:str_hist_empty
+    adrp x0, str_hist_empty; add x0, x0, :lo12:str_hist_empty
+    mov  w1, #1; bl gfx_measure_string
+    mov  w3, #364; sub w0, w3, w0; lsr w0, w0, #1; add w0, w19, w0
+    mov  w1, #160; adrp x2, str_hist_empty; add x2, x2, :lo12:str_hist_empty
     ldr  w3, =COL_TEXT_SEC; mov w4, #1; bl draw_string
     b    .rhp_bottom
 
@@ -1331,8 +1331,10 @@ render_history_popover:
     add  w0, w19, #8; mov w1, #274; mov w2, #348; mov w3, #32
     ldr  w4, =COL_POPOVER_HOV; mov w5, w4; mov w6, #8; bl draw_squircle
 .rhp_no_clrhov:
-    add  w0, w19, #106; mov w1, #282
-    adrp x2, str_hist_clear; add x2, x2, :lo12:str_hist_clear
+    adrp x0, str_hist_clear; add x0, x0, :lo12:str_hist_clear
+    mov  w1, #1; bl gfx_measure_string
+    mov  w3, #364; sub w0, w3, w0; lsr w0, w0, #1; add w0, w19, w0
+    mov  w1, #282; adrp x2, str_hist_clear; add x2, x2, :lo12:str_hist_clear
     ldr  w3, =COL_DEST; mov w4, #1; bl draw_string
 
     ldr  x21, [sp, #32]
