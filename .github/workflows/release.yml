@@ -13,17 +13,31 @@ jobs:
       contents: write
 
     steps:
-      - name: Checkout Source Code
+      - name: Checkout Assembly-Calculator
         uses: actions/checkout@v4
+        with:
+          path: Assembly-Calculator
+
+      - name: Checkout Assembly-UI
+        uses: actions/checkout@v4
+        with:
+          repository: DuttaAB-dev/Assembly-UI
+          path: assembly-ui
 
       - name: Install Build Prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils make tar gzip
+          sudo apt-get install -y binutils binutils-aarch64-linux-gnu make tar gzip
 
-      - name: Build Standalone Binary & Package Release
+      - name: Build Standalone Binaries & Verify Headless Dumps
+        working-directory: Assembly-Calculator
         run: |
-          make release
+          make clean
+          VERSION="${GITHUB_REF_NAME#v}" make release-all
+          ./calculator --version
+          ./calculator --help
+          make dump
+          rm -f preview_*.ppm
 
       - name: Create GitHub Release & Upload Assets
         uses: softprops/action-gh-release@v2
@@ -33,7 +47,9 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            dist/assembly-calculator
-            dist/assembly-calculator-${{ github.ref_name }}-linux-x86_64.tar.gz
-            dist/SHA256SUMS.txt
+            Assembly-Calculator/dist/assembly-calculator
+            Assembly-Calculator/dist/assembly-calculator-aarch64
+            Assembly-Calculator/dist/assembly-calculator-${{ github.ref_name }}-linux-x86_64.tar.gz
+            Assembly-Calculator/dist/assembly-calculator-${{ github.ref_name }}-linux-aarch64.tar.gz
+            Assembly-Calculator/dist/SHA256SUMS.txt
           generate_release_notes: true

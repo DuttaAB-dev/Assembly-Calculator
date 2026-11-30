@@ -1,73 +1,82 @@
-# Assembly-Calculator (v1.3.0)
+# Assembly-Calculator (v1.4.0)
 
 [![Release](https://img.shields.io/github/v/release/DuttaAB-dev/Assembly-Calculator?color=3584E4&label=version)](https://github.com/DuttaAB-dev/Assembly-Calculator/releases/latest)
 [![Binary Size](https://img.shields.io/badge/binary%20size-87%20KB-success)](https://github.com/DuttaAB-dev/Assembly-Calculator/releases/latest)
-[![Pure Assembly](https://img.shields.io/badge/language-x86__64%20assembly-orange)](#)
+[![Pure Assembly](https://img.shields.io/badge/language-x86__64%20%26%20ARMv8%20assembly-orange)](#)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-none%20(libc--free)-blue)](#)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-A modern, standalone desktop calculator built **100% in pure x86_64 Linux assembly** from scratch.
+A modern, standalone desktop calculator built **100% in pure x86_64 and ARMv8 (AArch64) Linux assembly** on top of the pure-assembly [**Assembly-UI**](https://github.com/DuttaAB-dev/Assembly-UI) framework.
 
-It features **zero external dependencies** — no C runtime (`libc`), no GTK, no Qt, and no Xlib. It speaks raw X11 binary wire protocol over a UNIX domain socket directly to the X server, and implements an in-house software 2D graphics engine with **$2\times 2$ subpixel supersampling (SSAA)**, fixed-point alpha blending, and fractional anti-aliased typography.
+It features **zero external dependencies** — no C runtime (`libc`), no GTK, no Qt, no libwayland-client, and no Xlib. It speaks native Wayland and raw X11 binary wire protocols directly over UNIX domain sockets, and renders through an in-house software 2D graphics engine with **$2\times 2$ subpixel supersampling (SSAA)**, fixed-point alpha blending, and anti-aliased typography.
 
 ---
 
 ## Releases & Pre-Built Binaries
 
-Pre-compiled, statically linked standalone binaries (87 KB ELF) with zero dependencies are available on the [**Releases Page**](https://github.com/DuttaAB-dev/Assembly-Calculator/releases):
+Pre-compiled, statically linked standalone binaries (~87 KB ELF) with zero dependencies are available on the [**Releases Page**](https://github.com/DuttaAB-dev/Assembly-Calculator/releases) for both **x86_64** and **ARMv8 (aarch64)**:
 
-### Download & Run v1.3.0
+### Download & Run v1.4.0 (x86_64)
 ```bash
-# Download the compressed release archive
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.3.0/assembly-calculator-v1.3.0-linux-x86_64.tar.gz
-
-# Extract the archive
-tar -xzf assembly-calculator-v1.3.0-linux-x86_64.tar.gz
-
-# Run directly on any x86_64 Linux system
+# Download and extract the x86_64 release archive
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.0/assembly-calculator-v1.4.0-linux-x86_64.tar.gz
+tar -xzf assembly-calculator-v1.4.0-linux-x86_64.tar.gz
 ./assembly-calculator
 ```
 
-Or download the standalone executable directly:
+Or download the standalone x86_64 executable directly:
 ```bash
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.3.0/assembly-calculator
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.0/assembly-calculator
 chmod +x assembly-calculator
 ./assembly-calculator
+```
+
+### Download & Run v1.4.0 (ARMv8 / aarch64)
+```bash
+# Download and extract the ARMv8 release archive
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.0/assembly-calculator-v1.4.0-linux-aarch64.tar.gz
+tar -xzf assembly-calculator-v1.4.0-linux-aarch64.tar.gz
+./assembly-calculator
+```
+
+Or download the standalone ARMv8 executable directly:
+```bash
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.0/assembly-calculator-aarch64
+chmod +x assembly-calculator-aarch64
+./assembly-calculator-aarch64
 ```
 
 ---
 
 ## Key Features
 
-- **Pure x86_64 Linux Assembly**:
-  - Zero external libraries: zero C runtime (`libc`), no Xlib/XCB, no OpenGL, no Cairo.
-  - Direct Linux kernel system calls (`sys_mmap`, `sys_socket`, `sys_connect`, `sys_poll`, `sys_read`, `sys_write`, `sys_exit`).
-  - Hand-crafted binary X11 protocol engine: connection setup, atom interning, CSD configuration, shaped windows, and pixmap blitting.
+- **Pure x86_64 & ARMv8 (AArch64) Linux Assembly**:
+  - Zero external libraries: zero C runtime (`libc`), no `libwayland-client`, no Xlib/XCB, no OpenGL, no Cairo.
+  - Powered by [**Assembly-UI**](https://github.com/DuttaAB-dev/Assembly-UI) (`../assembly-ui`) for direct Linux kernel syscalls, native Wayland + X11 windowing, edge resize cursors, 2D squircle SSAA rasterizer, and typography.
+  - Native Wayland backend (`wl_compositor`, `wl_shm` via `memfd_create` + `SCM_RIGHTS`, `xdg_wm_base`/`xdg_toplevel`, `wl_seat`, `wp_cursor_shape_manager_v1`) with automatic X11 fallback (`~/.Xauthority` + `/tmp/.X11-unix/X0`) and `--x11` override.
 
 - **Modern Libadwaita Dark Theme & Visual Design**:
-  - Exact Adwaita color palette (window background `#242424`, display card `#1E1E1E`, buttons `#323232`, accent blue `#3584E4`, destructive red `#E01B24`).
-  - Client-Side Decorations (CSD): Custom headerbar with title, hamburger menu, history clock button, and close button, with window decorations suppressed via `_MOTIF_WM_HINTS`.
-  - Window Dragging: Native interactive window movement via EWMH `_NET_WM_MOVERESIZE`.
-  - Physical Window Rounded Corners: Physical window clipped to $r=16\text{px}$ using the **X11 Shape Extension** (`ShapeRectangles`).
+  - Exact Adwaita color palette (window background `#242424`, display card `#1E1E1E`, buttons `#323232`, accent blue `#3584E4`, destructive red `#E01B24`, equals amber `#ED9A1E`).
+  - Resizable Client-Side Decorations (CSD): Custom headerbar with title, hamburger menu, history clock button, close button, dynamic scaling across window sizes, and edge/corner resize cursors.
+  - Physical Window Rounded Corners: `ARGB8888` corner alpha masking when floating on Wayland (square when maximized/fullscreen) and cached X11 `SHAPE` rectangles updated on resize.
   - True Subpixel Supersampling (SSAA): $2\times 2$ pixel subsampling on curved squircle boundaries with fixed-point alpha blending (0%, 25%, 50%, 75%, 100%) for ultra-smooth rounded corners against any background.
-  - Modern Antialiased Typography: Native $16\times 32$ antialiased typography synthesized from `AdwaitaSans-Regular.ttf` with 8-bit coverage; renders with direct alpha blending ($2\times$) and $2\times 2$ box subsampling ($1\times$) for crisp, vector-quality text.
+  - Modern Antialiased Typography: Native $16\times 32$ 8-bit coverage font (`font.bin`) with direct alpha blending ($2\times$, $3\times$) and $2\times 2$ box subsampling ($1\times$).
 
 - **Fully Functional Calculation History & Journal**:
-  - **Live Expression Display**: Current ongoing calculation expression is rendered clearly in the display card (e.g. `12 + 4 =`, `sin(45) =`, `0xFF & 0x0F =`).
+  - **Live Expression Preview & Dual Result Display**: Ongoing binary expressions evaluate live in the upper history row while typing the second operand, and completed equations display both expression and answer.
   - **Multi-Entry History Journal**: Automatically records up to 8 completed calculations across Basic, Scientific, and Programmer modes.
-  - **Dedicated History Popover**: Accessible via the Clock icon (`⏱`) in the HeaderBar or by clicking the history expression directly in the Display Card.
-  - **Interactive Result Recall**: Clicking any previous calculation in the history popover instantly loads its result back into the active display for subsequent operations.
-  - **Clear All History**: Wipes the history journal and resets the display history. Pressing `C` (Clear) resets active input without destroying previous history entries.
+  - **Dedicated History Popover**: Accessible via the Clock icon (`⏱`) in the HeaderBar or by clicking the history expression directly in the Display Card, with click-to-recall and Clear All History.
 
 - **Three Operational Modes**:
-  - **Basic Mode**: Standard 4x5 keypad layout with operator chaining, display history, and sign inversion.
-  - **Scientific Mode**: 5x6 keypad layout with degree/radian trigonometric functions ($\sin$, $\cos$, $\tan$), constants ($\pi$, $e$), powers ($x^2$, $\sqrt{x}$, $1/x$), and logarithms ($\ln$, $\log_{10}$), all with automated history recording.
-  - **Programmer Mode**: 5x6 keypad layout with 64-bit integer signed arithmetic, bitwise logic (`&`, `|`, `^`, `~`, `<<`, `>>`), hexadecimal entry (`A`–`F`), and a live synchronized 4-base inspector displaying **HEX**, **DEC**, **OCT**, and **BIN** representations.
+  - **Basic Mode**: 4x6 keypad grid with 16-level parentheses `( )`, `%`, `√`, `x^2`, `±`, and operator chaining.
+  - **Scientific Mode**: 6x6 keypad grid with parentheses `( )`, trig functions (`sin`, `cos`, `tan` in degrees), constants (`π`, `e`), powers (`x^y`, `x^2`, `10^x`, `√`, `1/x`), `ln`, `log`, `abs`, and factorial (`x!`).
+  - **Programmer Mode**: 5x6 keypad grid with 64-bit integer signed arithmetic, bitwise logic (`&`, `|`, `^`, `~`, `<<`, `>>`), hexadecimal entry (`A`–`F`), and a live synchronized 4-base inspector displaying **HEX**, **DEC**, **OCT**, and **BIN**.
 
 - **Command-Line Interface**:
-  - `-v`, `--version`: Prints version metadata (`Assembly-Calculator v1.3.0`).
-  - `-h`, `--help`: Prints comprehensive command-line options and usage syntax.
-  - `--dump <file.ppm> [mode] [m|h]`: Headless CI rendering engine that renders pixel-accurate Netpbm PPM frames without requiring an X server or display connection.
+  - `-v`, `--version`: Prints version and backend/architecture metadata.
+  - `-h`, `--help`: Prints command-line options and usage syntax.
+  - `--x11`: Forces X11 backend instead of auto-selecting Wayland.
+  - `--dump <file.ppm> [mode] [m|h] [w] [h]`: Headless rendering engine that outputs Netpbm PPM frames at any resolution without a display server.
 
 ---
 
@@ -75,90 +84,58 @@ chmod +x assembly-calculator
 
 ```
 Assembly-Calculator/
-├── calc_ui.s              # UI Subsystem, Direct X11 Socket Driver & Software Rasterizer
-├── calc_core.s            # Arithmetic Engine, x87 FPU Math, Radix Formatters & Keypad Dispatch
-├── font.bin               # Embedded 105-glyph 16x32 antialiased typography font (8-bit coverage)
-├── Makefile               # Standalone build automation (as + ld + strip + release packaging)
-├── .github/
-│   └── workflows/
-│       └── release.yml    # Automated CI/CD release builder and asset publisher
-└── README.md              # Comprehensive architecture and technical documentation
+├── calc_ui.s                 # x86_64 UI & Event Layer (using assembly-ui)
+├── calc_core.s               # x86_64 Arithmetic Engine, x87 FPU Math & Base Converters
+├── arch/aarch64/
+│   ├── calc_ui.s             # ARMv8 UI & Event Layer (using assembly-ui)
+│   └── calc_core.s           # ARMv8 Arithmetic Engine & IEEE-754 Math (sin/cos/tan/ln/log/exp/pow)
+├── Makefile                  # Multi-arch build automation (x86_64 + aarch64 + release packaging)
+├── .github/workflows/
+│   └── release.yml           # Automated CI/CD multi-arch release builder and publisher
+└── README.md                 # Documentation
 ```
 
-### 1. `calc_ui.s` (UI & X11 Driver)
-- **Kernel Interface**: Uses direct x86_64 Linux syscalls (`sys_mmap`, `sys_socket`, `sys_connect`, `sys_poll`, `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_exit`).
-- **Memory Allocation**: Allocates an anonymous $420 \times 680 \times 4$ byte 32-bit ARGB framebuffer using `sys_mmap`.
-- **Authentication**: Directly parses `~/.Xauthority` searching for `MIT-MAGIC-COOKIE-1` binary keys without helper utilities.
-- **X11 Protocol Client**:
-  - Sends little-endian connection setup packet to `/tmp/.X11-unix/X0`.
-  - Dynamically interns required X11 atoms (`WM_PROTOCOLS`, `WM_DELETE_WINDOW`, `_MOTIF_WM_HINTS`, `_NET_WM_MOVERESIZE`, etc.).
-  - Creates the top-level window (`CreateWindow`), graphics context (`CreateGC`), and sets CSD hints.
-  - Configures physical window rounded corners via `QueryExtension "SHAPE"` and `ShapeRectangles` (minor opcode 1) with 33 clipping rectangles.
-  - Pushes rendered framebuffer frames to screen in 32-row slices via `PutImage` (ZPixmap format, 24/32-bit depth).
-- **History Journal & Popover Subsystem**:
-  - `commit_history`: Inserts completed calculation into a ring buffer of 8 entries (`expr` up to 32 bytes, `res` up to 32 bytes).
-  - `clear_history`: Empties all history records.
-  - `render_history_popover`: Renders modern Libadwaita popover card displaying past calculations with hover states and recall interactions.
-- **Software Graphics Engine**:
-  - `draw_rect`: Solid color fills using `rep stosl`.
-  - `blend_pixel`: High-speed fixed-point ARGB alpha blender ($B + (((F - B) \cdot \alpha + 128) \gg 8)$).
-  - `draw_squircle`: $2\times 2$ subpixel supersampled (SSAA) rounded corner rasterizer with smooth fractional alpha boundary blending and 1px borders.
-  - `draw_glyph`: Anti-aliased typography renderer supporting $2\times 2$ box subsampling and fractional coverage alpha blending against any background.
-  - `draw_string`: Null-terminated string rendering with horizontal cursor advancement.
-- **Event Dispatcher**:
-  - Polls socket with `sys_poll` (20ms timeout).
-  - Handles `Expose`, `MotionNotify`, `ButtonPress`, `ButtonRelease`, `KeyPress`, and `ClientMessage` (`WM_DELETE_WINDOW`).
-
-### 2. `calc_core.s` (Arithmetic Engine)
-- **Display Buffer Operations**: `append_disp_char`, `clear_disp`, `bksp_disp`, `toggle_sign`.
-- **Floating-Point Engine**:
-  - Evaluates expressions on the 80-bit x87 FPU stack (`faddp`, `fsubrp`, `fmulp`, `fdivrp`, `fchs`, `fsin`, `fcos`, `fptan`, `fsqrt`, `fyl2x`).
-  - Guards against division by zero via `fcomip` and reports "Cannot divide by 0".
-  - Detects NaN and Infinity overflow using `fxam` + `fnstsw` and reports "Error".
-- **ASCII Number Conversions**:
-  - `parse_double`: Converts ASCII strings to 80-bit IEEE-754 floats on `ST(0)`.
-  - `format_double`: Formats `ST(0)` float into human-readable string, truncating integer part with `fisttpq`, extracting up to 6 decimal digits, and stripping trailing zeros.
-  - `int_to_str`: Converts unsigned 64-bit integer to decimal string.
-  - `parse_int64`: Radix-aware parser supporting HEX (0-9, A-F), DEC, OCT (0-7), and BIN (0-1).
-- **Scientific & Programmer History Formatters**:
-  - `scifn_prep`: Formats function expression (`sin(45) =`, etc.) and commits to history on calculation.
-  - Programmer operations (`&`, `|`, `^`, `<<`, `>>`, `~`) update history expressions and commit to journal.
-- **Programmer Multi-Base Formatters**:
-  - Synchronously updates four distinct readout buffers: `hex_buf` (`0xXXXXXXXX`), `dec_buf`, `oct_buf` (`0o...`), and `bin_buf` (`XXXXXXXX XXXXXXXX XXXXXXXX XXXXXXXX`).
+(Requires `../assembly-ui` checked out alongside this repository for `libassembly-ui.a` and `ui_defs.inc`.)
 
 ---
 
 ## Building from Source
 
 ### Prerequisites
-- Linux x86_64
-- GNU Assembler (`as`) and GNU Linker (`ld`) (available via `binutils` on all Linux distributions)
-- An active X11 or Xwayland display server (for GUI mode)
+- Linux (`x86_64` or `aarch64`)
+- GNU Assembler (`as`), Linker (`ld`), `ar`, `strip`, and `make`
+- Sibling checkout of `assembly-ui` at `../assembly-ui`
+- For cross-compiling ARMv8 from `x86_64`: `aarch64-linux-gnu-*` binutils
 
 ### Build Executable
 ```bash
+# Clone both repositories side by side
+git clone https://github.com/DuttaAB-dev/Assembly-UI.git assembly-ui
+git clone https://github.com/DuttaAB-dev/Assembly-Calculator.git Assembly-Calculator
+cd Assembly-Calculator
+
+# Build native executable (x86_64 or aarch64)
 make clean && make
+
+# Cross-compile for ARMv8 (aarch64) from x86_64
+make ARCH=aarch64
 ```
-The resulting executable is a standalone, statically linked ELF binary (`calculator`) with zero runtime dependencies.
 
 ### Package Release Archive
 ```bash
+# Single architecture
 make release
+
+# Both x86_64 and aarch64
+make release-all
 ```
-Creates `dist/assembly-calculator`, `dist/assembly-calculator-v1.3.0-linux-x86_64.tar.gz`, and `dist/SHA256SUMS.txt`.
 
 ### Headless Verification (Frame Dump)
-To render and verify the UI headlessly without an X server:
+To render and verify the UI headlessly without a display server:
 ```bash
-# Dump all modes, menu, and history to PPM image files
 make dump
-
-# Custom dumps:
-./calculator --dump preview_basic.ppm 0
-./calculator --dump preview_adv.ppm 1
-./calculator --dump preview_prog.ppm 2
-./calculator --dump preview_menu.ppm 0 m
-./calculator --dump preview_hist.ppm 0 h
+# Or specify mode / popover / custom size:
+./calculator --dump preview_custom.ppm 0 - 600 800
 ```
 
 ---
@@ -170,13 +147,19 @@ make dump
 | `0` – `9` | Enter digit |
 | `.` | Enter decimal point |
 | `+`, `-`, `*`, `/` | Arithmetic operators |
+| `(`, `)`, `%` | Parentheses and percentage |
 | `Enter` / `Numpad Enter` | Evaluate expression (`=`) |
 | `BackSpace` | Delete last entered character |
-| `Escape` / `c` | Clear active display input (`C`) |
+| `Escape` / `c` | Clear active display input (`C`, or hex digit `C` in HEX mode) |
 
 ---
 
 ## Release History
+
+### v1.4.0 (Assembly-UI Framework Migration & ARMv8 Support)
+- **Extracted UI Framework Integration**: Refactored `Assembly-Calculator` onto [**Assembly-UI**](https://github.com/DuttaAB-dev/Assembly-UI) (`libassembly-ui.a`), separating windowing (Wayland + X11), 2D SSAA rasterizer, typography, and headless PPM dumps from calculator logic and layouts.
+- **Full ARMv8 (`aarch64-linux`) Support**: Ported both `assembly-ui` (`src/aarch64/`) and `Assembly-Calculator` (`arch/aarch64/calc_ui.s`, `arch/aarch64/calc_core.s`) to pure ARMv8 GNU assembly with hardware scalar IEEE-754 double arithmetic and pure-assembly transcendental math routines (`sin`, `cos`, `tan`, `ln`, `log10`, `exp`, `pow`).
+- **Multi-Arch Build & Release Packaging**: Added `ARCH=x86_64|aarch64` build targets and automated GitHub release assets for both `linux-x86_64` and `linux-aarch64`.
 
 ### v1.3.0 (Native Wayland Support & Resizable CSD Window)
 - **Native Wayland Backend**: Direct binary Wayland protocol client (`wl_compositor`, `wl_shm` via `memfd_create` + `SCM_RIGHTS`, `xdg_wm_base`/`xdg_toplevel`, `wl_seat`, `wp_cursor_shape_manager_v1`) with automatic X11 fallback and `--x11` CLI override.
