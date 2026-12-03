@@ -7,7 +7,8 @@
 #   - Implements calculator layout, Basic/Scientific/Programmer keypads,
 #     mode popover, calculation history popover, and keyboard/mouse dispatch.
 # ==============================================================================
-.include "src/ui_defs.inc"
+.include "src/include/ui_defs.inc"
+.include "src/x86_64/linux/linux_defs.inc"
 
 .global _start
 .global curr_mode, curr_base, pending_op, clr_next, acc_val, acc_int

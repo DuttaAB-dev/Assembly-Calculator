@@ -10,25 +10,23 @@
 VERSION ?= 1.4.1
 
 HOST_ARCH := $(shell uname -m)
-ifeq ($(HOST_ARCH),arm64)
-  HOST_ARCH := aarch64
-endif
-
 ARCH ?= $(HOST_ARCH)
 ifeq ($(ARCH),arm64)
   ARCH := aarch64
 endif
 
-PKG_NAME := assembly-calculator-v$(VERSION)-linux-$(ARCH)
+OS ?= linux
+
+PKG_NAME := assembly-calculator-v$(VERSION)-$(OS)-$(ARCH)
 
 UI_DIR ?= ../assembly-ui
-UI_LIB := $(UI_DIR)/build/$(ARCH)/libassembly-ui.a
+UI_LIB := $(UI_DIR)/build/$(ARCH)/$(OS)/libassembly-ui.a
 BUILD_DIR := build/$(ARCH)
 
 ifeq ($(ARCH),aarch64)
   SRC_UI   := arch/aarch64/calc_ui.s
   SRC_CORE := arch/aarch64/calc_core.s
-  UI_INC   := $(UI_DIR)/src/aarch64/ui_defs.inc
+  UI_INC   := $(UI_DIR)/src/include/ui_defs.inc $(UI_DIR)/src/aarch64/$(OS)/linux_defs.inc
   ifneq ($(HOST_ARCH),aarch64)
     ifeq ($(origin AS),default)
       AS := aarch64-linux-gnu-as
@@ -48,7 +46,7 @@ ifeq ($(ARCH),aarch64)
 else
   SRC_UI   := calc_ui.s
   SRC_CORE := calc_core.s
-  UI_INC   := $(UI_DIR)/src/ui_defs.inc
+  UI_INC   := $(UI_DIR)/src/include/ui_defs.inc $(UI_DIR)/src/x86_64/$(OS)/linux_defs.inc
   TARGET   := calculator
   DIST_BIN := assembly-calculator
 endif
@@ -73,7 +71,7 @@ $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
 $(UI_LIB): FORCE
-	$(MAKE) -C $(UI_DIR) ARCH=$(ARCH) AS=$(AS) LD=$(LD) AR=$(AR) STRIP=$(STRIP) lib
+	$(MAKE) -C $(UI_DIR) ARCH=$(ARCH) OS=$(OS) AS=$(AS) LD=$(LD) AR=$(AR) STRIP=$(STRIP) lib
 
 # Application UI & Event Layer (powered by assembly-ui)
 $(OBJ_UI): $(SRC_UI) $(UI_INC) | $(BUILD_DIR)
