@@ -1,4 +1,4 @@
-# Assembly-Calculator (v1.4.1)
+# Assembly-Calculator (v1.5.0)
 
 [![Release](https://img.shields.io/github/v/release/DuttaAB-dev/Assembly-Calculator?color=3584E4&label=version)](https://github.com/DuttaAB-dev/Assembly-Calculator/releases/latest)
 [![Binary Size](https://img.shields.io/badge/binary%20size-87%20KB-success)](https://github.com/DuttaAB-dev/Assembly-Calculator/releases/latest)
@@ -16,42 +16,42 @@ It features **zero external dependencies** — no C runtime (`libc`), no GTK, no
 
 Pre-compiled, statically linked standalone binaries (~87 KB ELF), tarballs, and desktop-integrated **AppImages** are available on the [**Releases Page**](https://github.com/DuttaAB-dev/Assembly-Calculator/releases) for both **x86_64** and **ARMv8 (aarch64)**:
 
-### Download & Run v1.4.1 (x86_64)
+### Download & Run v1.5.0 (x86_64)
 ```bash
 # Option 1: Run the AppImage directly (includes desktop entry & icon)
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator-v1.4.1-linux-x86_64.AppImage
-chmod +x assembly-calculator-v1.4.1-linux-x86_64.AppImage
-./assembly-calculator-v1.4.1-linux-x86_64.AppImage
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.5.0/assembly-calculator-v1.5.0-linux-x86_64.AppImage
+chmod +x assembly-calculator-v1.5.0-linux-x86_64.AppImage
+./assembly-calculator-v1.5.0-linux-x86_64.AppImage
 
 # Option 2: Download and extract the x86_64 release archive
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator-v1.4.1-linux-x86_64.tar.gz
-tar -xzf assembly-calculator-v1.4.1-linux-x86_64.tar.gz
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.5.0/assembly-calculator-v1.5.0-linux-x86_64.tar.gz
+tar -xzf assembly-calculator-v1.5.0-linux-x86_64.tar.gz
 ./assembly-calculator
 ```
 
 Or download the standalone x86_64 executable directly:
 ```bash
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.5.0/assembly-calculator
 chmod +x assembly-calculator
 ./assembly-calculator
 ```
 
-### Download & Run v1.4.1 (ARMv8 / aarch64)
+### Download & Run v1.5.0 (ARMv8 / aarch64)
 ```bash
 # Option 1: Run the AppImage directly (includes desktop entry & icon)
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator-v1.4.1-linux-aarch64.AppImage
-chmod +x assembly-calculator-v1.4.1-linux-aarch64.AppImage
-./assembly-calculator-v1.4.1-linux-aarch64.AppImage
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.5.0/assembly-calculator-v1.5.0-linux-aarch64.AppImage
+chmod +x assembly-calculator-v1.5.0-linux-aarch64.AppImage
+./assembly-calculator-v1.5.0-linux-aarch64.AppImage
 
 # Option 2: Download and extract the ARMv8 release archive
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator-v1.4.1-linux-aarch64.tar.gz
-tar -xzf assembly-calculator-v1.4.1-linux-aarch64.tar.gz
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.5.0/assembly-calculator-v1.5.0-linux-aarch64.tar.gz
+tar -xzf assembly-calculator-v1.5.0-linux-aarch64.tar.gz
 ./assembly-calculator
 ```
 
 Or download the standalone ARMv8 executable directly:
 ```bash
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator-aarch64
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.5.0/assembly-calculator-aarch64
 chmod +x assembly-calculator-aarch64
 ./assembly-calculator-aarch64
 ```
@@ -172,6 +172,10 @@ make dump
 ---
 
 ## Release History
+
+### v1.5.0 (Assembly-UI v0.3.0 Architecture & OS Separation)
+- **Updated UI Framework Integration**: Aligned with [**Assembly-UI**](https://github.com/DuttaAB-dev/Assembly-UI) `v0.3.0-alpha.1` layout (`src/include/`, `src/<arch>/<os>/`, and `build/<arch>/<os>/libassembly-ui.a`), separating shared ABI/palette headers, OS-independent core/graphics modules, and Linux-specific syscalls and Wayland/X11 backends.
+- **Multi-OS Build Parameterization**: Added `OS` target configuration (`OS ?= linux`) across `Makefile` targets for both `x86_64` and `aarch64`.
 
 ### v1.4.1 (Multi-Scale Ass Sans Font & Multi-Arch AppImages)
 - **Redesigned Typography**: Updated embedded `ass-sans` font atlas with uniform vector outlines, proportional glyph metrics, and crisp pre-rendered 1x/2x/3x scales (`16px` / `32px` / `48px`).

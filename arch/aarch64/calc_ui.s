@@ -48,11 +48,11 @@
 .section .rodata
 
 str_version:
-    .ascii "Assembly-Calculator v1.4.1 (aarch64-linux, pure assembly, assembly-ui)\n"
+    .ascii "Assembly-Calculator v1.5.0 (aarch64-linux, pure assembly, assembly-ui)\n"
     .equ STR_VERSION_LEN, . - str_version
 
 str_help:
-    .ascii "Assembly-Calculator v1.4.1 - Standalone ARMv8 (aarch64) Linux Desktop Calculator\n"
+    .ascii "Assembly-Calculator v1.5.0 - Standalone ARMv8 (aarch64) Linux Desktop Calculator\n"
     .ascii "Usage: calculator [OPTIONS]\n\n"
     .ascii "Options:\n"
     .ascii "  -v, --version               Print version information and exit\n"
