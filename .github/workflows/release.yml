@@ -27,7 +27,7 @@ jobs:
       - name: Install Build Prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils binutils-aarch64-linux-gnu make tar gzip
+          sudo apt-get install -y binutils binutils-aarch64-linux-gnu make tar gzip curl
 
       - name: Build Standalone Binaries & Verify Headless Dumps
         working-directory: Assembly-Calculator
@@ -38,6 +38,24 @@ jobs:
           ./calculator --help
           make dump
           rm -f preview_*.ppm
+
+      - name: Install AppImage Tooling & Build Multi-Arch AppImages
+        working-directory: Assembly-Calculator
+        run: |
+          mkdir -p /tmp/appimage-tools
+          curl -fsSL -o /tmp/appimage-tools/appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -fsSL -o /tmp/appimage-tools/runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          curl -fsSL -o /tmp/appimage-tools/runtime-aarch64 \
+            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-aarch64
+          chmod +x /tmp/appimage-tools/appimagetool.AppImage
+          (cd /tmp/appimage-tools && ./appimagetool.AppImage --appimage-extract >/dev/null)
+          VERSION="${GITHUB_REF_NAME#v}" \
+            APPIMAGETOOL=/tmp/appimage-tools/squashfs-root/AppRun \
+            APPIMAGE_RUNTIME_DIR=/tmp/appimage-tools \
+            make appimage-all
+          ./dist/assembly-calculator-${{ github.ref_name }}-linux-x86_64.AppImage --appimage-extract-and-run --version
 
       - name: Create GitHub Release & Upload Assets
         uses: softprops/action-gh-release@v2
@@ -51,5 +69,7 @@ jobs:
             Assembly-Calculator/dist/assembly-calculator-aarch64
             Assembly-Calculator/dist/assembly-calculator-${{ github.ref_name }}-linux-x86_64.tar.gz
             Assembly-Calculator/dist/assembly-calculator-${{ github.ref_name }}-linux-aarch64.tar.gz
+            Assembly-Calculator/dist/assembly-calculator-${{ github.ref_name }}-linux-x86_64.AppImage
+            Assembly-Calculator/dist/assembly-calculator-${{ github.ref_name }}-linux-aarch64.AppImage
             Assembly-Calculator/dist/SHA256SUMS.txt
           generate_release_notes: true

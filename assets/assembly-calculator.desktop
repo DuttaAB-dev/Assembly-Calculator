@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Assembly Calculator
+GenericName=Calculator
+Comment=Standalone pure-assembly Linux desktop calculator (Wayland + X11)
+Exec=assembly-calculator
+Icon=assembly-calculator
+Categories=Utility;Calculator;
+Keywords=calculator;arithmetic;scientific;programmer;assembly;
+Terminal=false
+StartupNotify=false
