@@ -1,4 +1,4 @@
-# Assembly-Calculator (v1.4.0)
+# Assembly-Calculator (v1.4.1)
 
 [![Release](https://img.shields.io/github/v/release/DuttaAB-dev/Assembly-Calculator?color=3584E4&label=version)](https://github.com/DuttaAB-dev/Assembly-Calculator/releases/latest)
 [![Binary Size](https://img.shields.io/badge/binary%20size-87%20KB-success)](https://github.com/DuttaAB-dev/Assembly-Calculator/releases/latest)
@@ -14,34 +14,44 @@ It features **zero external dependencies** — no C runtime (`libc`), no GTK, no
 
 ## Releases & Pre-Built Binaries
 
-Pre-compiled, statically linked standalone binaries (~87 KB ELF) with zero dependencies are available on the [**Releases Page**](https://github.com/DuttaAB-dev/Assembly-Calculator/releases) for both **x86_64** and **ARMv8 (aarch64)**:
+Pre-compiled, statically linked standalone binaries (~87 KB ELF), tarballs, and desktop-integrated **AppImages** are available on the [**Releases Page**](https://github.com/DuttaAB-dev/Assembly-Calculator/releases) for both **x86_64** and **ARMv8 (aarch64)**:
 
-### Download & Run v1.4.0 (x86_64)
+### Download & Run v1.4.1 (x86_64)
 ```bash
-# Download and extract the x86_64 release archive
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.0/assembly-calculator-v1.4.0-linux-x86_64.tar.gz
-tar -xzf assembly-calculator-v1.4.0-linux-x86_64.tar.gz
+# Option 1: Run the AppImage directly (includes desktop entry & icon)
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator-v1.4.1-linux-x86_64.AppImage
+chmod +x assembly-calculator-v1.4.1-linux-x86_64.AppImage
+./assembly-calculator-v1.4.1-linux-x86_64.AppImage
+
+# Option 2: Download and extract the x86_64 release archive
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator-v1.4.1-linux-x86_64.tar.gz
+tar -xzf assembly-calculator-v1.4.1-linux-x86_64.tar.gz
 ./assembly-calculator
 ```
 
 Or download the standalone x86_64 executable directly:
 ```bash
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.0/assembly-calculator
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator
 chmod +x assembly-calculator
 ./assembly-calculator
 ```
 
-### Download & Run v1.4.0 (ARMv8 / aarch64)
+### Download & Run v1.4.1 (ARMv8 / aarch64)
 ```bash
-# Download and extract the ARMv8 release archive
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.0/assembly-calculator-v1.4.0-linux-aarch64.tar.gz
-tar -xzf assembly-calculator-v1.4.0-linux-aarch64.tar.gz
+# Option 1: Run the AppImage directly (includes desktop entry & icon)
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator-v1.4.1-linux-aarch64.AppImage
+chmod +x assembly-calculator-v1.4.1-linux-aarch64.AppImage
+./assembly-calculator-v1.4.1-linux-aarch64.AppImage
+
+# Option 2: Download and extract the ARMv8 release archive
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator-v1.4.1-linux-aarch64.tar.gz
+tar -xzf assembly-calculator-v1.4.1-linux-aarch64.tar.gz
 ./assembly-calculator
 ```
 
 Or download the standalone ARMv8 executable directly:
 ```bash
-wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.0/assembly-calculator-aarch64
+wget https://github.com/DuttaAB-dev/Assembly-Calculator/releases/download/v1.4.1/assembly-calculator-aarch64
 chmod +x assembly-calculator-aarch64
 ./assembly-calculator-aarch64
 ```
@@ -89,7 +99,11 @@ Assembly-Calculator/
 ├── arch/aarch64/
 │   ├── calc_ui.s             # ARMv8 UI & Event Layer (using assembly-ui)
 │   └── calc_core.s           # ARMv8 Arithmetic Engine & IEEE-754 Math (sin/cos/tan/ln/log/exp/pow)
-├── Makefile                  # Multi-arch build automation (x86_64 + aarch64 + release packaging)
+├── assets/
+│   ├── assembly-calculator.desktop
+│   ├── assembly-calculator.png
+│   └── assembly-calculator.svg
+├── Makefile                  # Multi-arch build automation (x86_64 + aarch64 + AppImage + release)
 ├── .github/workflows/
 │   └── release.yml           # Automated CI/CD multi-arch release builder and publisher
 └── README.md                 # Documentation
@@ -106,6 +120,7 @@ Assembly-Calculator/
 - GNU Assembler (`as`), Linker (`ld`), `ar`, `strip`, and `make`
 - Sibling checkout of `assembly-ui` at `../assembly-ui`
 - For cross-compiling ARMv8 from `x86_64`: `aarch64-linux-gnu-*` binutils
+- For AppImage packaging: `appimagetool` (and `type2-runtime` for cross-arch packaging)
 
 ### Build Executable
 ```bash
@@ -121,13 +136,15 @@ make clean && make
 make ARCH=aarch64
 ```
 
-### Package Release Archive
+### Package Release Archive & AppImages
 ```bash
 # Single architecture
 make release
+make appimage
 
 # Both x86_64 and aarch64
 make release-all
+make appimage-all
 ```
 
 ### Headless Verification (Frame Dump)
@@ -156,10 +173,14 @@ make dump
 
 ## Release History
 
+### v1.4.1 (Multi-Scale Ass Sans Font & Multi-Arch AppImages)
+- **Redesigned Typography**: Updated embedded `ass-sans` font atlas with uniform vector outlines, proportional glyph metrics, and crisp pre-rendered 1x/2x/3x scales (`16px` / `32px` / `48px`).
+- **Multi-Arch AppImage Releases**: Added desktop entry, Libadwaita dark-themed icon, `make appimage` / `make appimage-all` Makefile targets, and automated `linux-x86_64` & `linux-aarch64` `.AppImage` publishing in CI.
+
 ### v1.4.0 (Assembly-UI Framework Migration & ARMv8 Support)
 - **Extracted UI Framework Integration**: Refactored `Assembly-Calculator` onto [**Assembly-UI**](https://github.com/DuttaAB-dev/Assembly-UI) (`libassembly-ui.a`), separating windowing (Wayland + X11), 2D SSAA rasterizer, typography, and headless PPM dumps from calculator logic and layouts.
 - **Full ARMv8 (`aarch64-linux`) Support**: Ported both `assembly-ui` (`src/aarch64/`) and `Assembly-Calculator` (`arch/aarch64/calc_ui.s`, `arch/aarch64/calc_core.s`) to pure ARMv8 GNU assembly with hardware scalar IEEE-754 double arithmetic and pure-assembly transcendental math routines (`sin`, `cos`, `tan`, `ln`, `log10`, `exp`, `pow`).
-- **Multi-Arch Build & Release Packaging**: Added `ARCH=x86_64|aarch64` build targets and automated GitHub release assets for both `linux-x86_64` and `linux-aarch64`.
+- **Multi-Arch Build & Release Packaging**: Added `ARCH=x86_64|aarch64` build targets and automated GitHub release assets (standalone binaries, tarballs, and AppImages) for both `linux-x86_64` and `linux-aarch64`.
 
 ### v1.3.0 (Native Wayland Support & Resizable CSD Window)
 - **Native Wayland Backend**: Direct binary Wayland protocol client (`wl_compositor`, `wl_shm` via `memfd_create` + `SCM_RIGHTS`, `xdg_wm_base`/`xdg_toplevel`, `wl_seat`, `wp_cursor_shape_manager_v1`) with automatic X11 fallback and `--x11` CLI override.
